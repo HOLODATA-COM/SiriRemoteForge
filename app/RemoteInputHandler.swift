@@ -402,9 +402,8 @@ class RemoteInputHandler {
     /// the duration: the hold card is gone by then, so nothing else shows the mouse is still down.
     var onStickyDrag: ((Bool) -> Void)?
     
-    // Prevent double-processing with MediaKeyInterceptor
-    static var lastProcessedButton: String?
-    static var lastProcessedTime: UInt64 = 0
+    /// Publish the binding decision on the HID thread before any slow work on this press.
+    var onRemotePress: ((String) -> Void)?
 
     // MARK: - Input guard (power button)
 
@@ -461,6 +460,10 @@ class RemoteInputHandler {
     // The clickpad can remain connected after the interface that sent Select-down disappears.
     // Track mirrored downs so the last such interface can cancel an interrupted click.
     private var selectReporters = Set<IOHIDDevice>()
+    // After Select-up the sticky drag still holds a synthetic left button down. Remember
+    // which physical interfaces can drop it even while another remote remains connected.
+    private var dragReporters = Set<IOHIDDevice>()
+    private var pointerEnabled = true
     
     init(cursorController: CursorController, menuBarManager: MenuBarManager) {
         self.cursorController = cursorController
@@ -567,6 +570,9 @@ class RemoteInputHandler {
         IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
         devices.remove(at: index)
         deviceSources[device] = nil
+        if dragReporters.remove(device) != nil, dragReporters.isEmpty {
+            endStickyDrag()
+        }
         if selectReporters.remove(device) != nil,
            !selectReporters.contains(where: { deviceSources[$0] == source }) {
             suppressedInitialButtons[source]?.remove("select")
@@ -797,25 +803,29 @@ class RemoteInputHandler {
                        source, usagePage, usage, intValue, identified ?? "<unmapped>"))
         guard let buttonName = identified else { return }
 
-        onButtonActivity?()
-
+        defer { onButtonActivity?() }
         let isPressed = (intValue == 1)
+        let transition = remoteButtonState.update(
+            source: source, button: buttonName, pressed: isPressed
+        )
         if buttonName == "select" {
             if isPressed {
                 selectReporters.insert(sourceDevice)
             } else {
+                if transition == .globalUp && isStickyDragging {
+                    dragReporters = selectReporters.filter { deviceSources[$0] == source }
+                    if dragReporters.isEmpty { dragReporters.insert(sourceDevice) }
+                }
                 selectReporters = selectReporters.filter { deviceSources[$0] != source }
             }
         }
-        let transition = remoteButtonState.update(
-            source: source, button: buttonName, pressed: isPressed
-        )
         guard transition != .duplicate else { return }
 
         // Consume the complete first down/up pair for this physical remote only. Sibling interface
         // registration never re-arms it, and connecting B cannot swallow A's next real Siri press.
         if isPressed, let deadline = initialPressSuppressionDeadline.removeValue(forKey: source) {
-            if DispatchTime.now().uptimeNanoseconds <= deadline {
+            // A peer taking over a held button must still be able to release it.
+            if transition == .globalDown && DispatchTime.now().uptimeNanoseconds <= deadline {
                 suppressedInitialButtons[source, default: []].insert(buttonName)
                 rmDebug("🎮 initial handshake press suppressed source=\(source) "
                         + "button=\(buttonName)")
@@ -850,6 +860,7 @@ class RemoteInputHandler {
                     + "pressed=\(isPressed)")
             return
         }
+        if isPressed { onRemotePress?(buttonName) }
         onPhysicalButtonStateChanged?(buttonName, isPressed)
 
         // Pressing Power opens the input guard FIRST, so the rest of this press — and anything the
@@ -875,23 +886,6 @@ class RemoteInputHandler {
         // control system volume in every app (we no longer arm the revert guard to undo it).
 
         let pressed = (intValue == 1)
-
-        // Stamp WHICH button the remote just sent, before any early return below.
-        //
-        // This is attribution, not dispatch. MediaKeyInterceptor uses it to tell "this system media
-        // key came from our remote" apart from the Mac's own keys, and it consumes the native key
-        // only when the button is attributed AND bound. Every `return` below suppresses our
-        // *action* — but macOS still emits the native media key, and if we did not stamp, the tap
-        // would let that native key through. The suppressing paths would then be strictly worse
-        // than no suppression at all: our binding silently skipped, the native behaviour fired.
-        //
-        // Concretely, with playPause bound: clipping it while reaching for Power would toggle the
-        // player (the exact event the input guard exists to swallow), and the first press after
-        // every reconnect would do the same.
-        if pressed {
-            RemoteInputHandler.lastProcessedButton = buttonName
-            RemoteInputHandler.lastProcessedTime = mach_absolute_time()
-        }
 
         // A RELEASE must always stop a running auto-repeat, before any of the guards below — every
         // one of them returns without distinguishing press from release, and a swallowed release
@@ -947,7 +941,7 @@ class RemoteInputHandler {
 
         // Select is the trackpad click — handled separately for click/drag semantics.
         if buttonName == "select" {
-            handleSelectButton(pressed: intValue == 1)
+            if pointerEnabled { handleSelectButton(pressed: isPressed) }
             return
         }
 
@@ -1021,7 +1015,7 @@ class RemoteInputHandler {
         //      - a release with no open pair fires nothing: its press was swallowed upstream (the
         //        first-press-after-connection guard, a modal intercept), so firing here would
         //        toggle the hotkey with no matching edge.
-        //    Bookkeeping stays consistent for free: `buttonState` and `lastProcessedButton` are
+        //    Bookkeeping stays consistent for free: the HID state and media attribution are
         //    stamped in `handleInputValue` before any dispatch (the same contract every other
         //    early-return here relies on), and a push-to-talk press arms nothing — no stage
         //    timers, no pending tap, no repeat — so its release has nothing else to unwind.
@@ -1807,11 +1801,21 @@ class RemoteInputHandler {
         }
     }
     
+    /// A permission change interrupts the physical press. A later Select-up must
+    /// never click a permission dialog or start a drag when the permission returns.
+    func setPointerEnabled(_ enabled: Bool) {
+        guard enabled != pointerEnabled else { return }
+        pointerEnabled = enabled
+        if isSelectPressed || clickActiveClearWork != nil { endPressScopedWork("select") }
+        endStickyDrag()
+    }
+
     /// Drop whatever sticky drag is carrying. Safe to call when not dragging.
     func endStickyDrag() {
         guard isStickyDragging else { return }
         print("🔘 Select button: sticky drag ended")
         isStickyDragging = false
+        dragReporters.removeAll()
         isDragging = false
         cursorController.isDragging = false
         cursorController.mouseUp()
@@ -1855,11 +1859,11 @@ class RemoteInputHandler {
             let work = DispatchWorkItem { [weak self] in
                 guard let self = self, self.isSelectPressed, !self.isDragging else { return }
                 self.dragStartWork = nil
+                guard self.pointerEnabled, self.cursorController.mouseDown() else { return }
                 print("🔘 Select button: sticky drag started")
                 self.isDragging = true
                 self.isStickyDragging = true
                 self.cursorController.isDragging = true
-                self.cursorController.mouseDown()
                 self.onStickyDrag?(true)
             }
             dragStartWork = work
@@ -2151,7 +2155,7 @@ class RemoteInputHandler {
     }
 
     private func postKey(keyCode: Int, flags: CGEventFlags, keyDown: Bool) {
-        let src = CGEventSource(stateID: .hidSystemState)
+        guard let src = RemoteEventSource.make(.hidSystemState) else { return }
         let event = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(keyCode), keyDown: keyDown)
         event?.flags = flags
         event?.post(tap: .cghidEventTap)

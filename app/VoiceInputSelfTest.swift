@@ -49,6 +49,40 @@ enum VoiceInputSelfTest {
             if !condition() { failures.append(name) }
         }
 
+        expect(OrbRefreshPolicy.maximumRate(120) == 120, "orb uses ProMotion maximum")
+        expect(OrbRefreshPolicy.maximumRate(60) == 60, "orb respects a 60 Hz screen")
+        expect(OrbRefreshPolicy.maximumRate(240) == 240, "orb has no hard-coded 120 Hz ceiling")
+        expect(OrbRefreshPolicy.maximumRate(0) == 60
+               && OrbRefreshPolicy.maximumRate(-1) == 60, "orb handles unavailable screen rate")
+        var frameStats = OrbFrameStatistics(startedAt: 0)
+        for index in 0..<120 { frameStats.tick(at: Double(index) / 120, rate: 120) }
+        frameStats.draw(duration: 0.001)
+        expect(frameStats.ticks == 120 && frameStats.delayedIntervals == 0
+               && frameStats.draws == 1, "orb measures 120 Hz without false frame gaps")
+        frameStats.tick(at: 1.05, rate: 120)
+        expect(frameStats.delayedIntervals == 1 && frameStats.longestInterval > 0.05,
+               "orb statistics detect a stalled main thread")
+
+        // The faster per-frame ink must retain the previous NSColor blend, including P3 tints.
+        var largestInkDifference: CGFloat = 0
+        for tint in [NSColor.systemGreen, .systemPurple,
+                     NSColor(displayP3Red: 0.81, green: 0.14, blue: 0.39, alpha: 1),
+                     NSColor(calibratedRed: 0.13, green: 0.57, blue: 0.92, alpha: 1)] {
+            let ink = ThinkingOrbInk(tint: tint)
+            let resolved = tint.usingColorSpace(.deviceRGB) ?? tint
+            for white in stride(from: 0.0, through: 1.0, by: 0.05) {
+                let old = resolved.blended(withFraction: CGFloat(0.38 + (1 - white) * 0.45),
+                                           of: .white)!.withAlphaComponent(0.37)
+                    .usingColorSpace(.genericRGB)!
+                let expected = [old.redComponent, old.greenComponent, old.blueComponent,
+                                old.alphaComponent]
+                let actual = ink.color(white: white, alpha: 0.37).components!
+                largestInkDifference = max(largestInkDifference,
+                    zip(expected, actual).map { abs($0 - $1) }.max() ?? 1)
+            }
+        }
+        expect(largestInkDifference < 0.00003, "orb fast ink preserves legacy depth colors and alpha")
+
         var remoteInterfaces = RemoteInterfaceRegistry<String>()
         let registeredTwoSameModelRemotes = remoteInterfaces.add("remote-a/buttons")
             && remoteInterfaces.add("remote-a/vendor")

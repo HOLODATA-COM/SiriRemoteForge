@@ -180,7 +180,7 @@ enum Brightness {
             modifierFlags: NSEvent.ModifierFlags(rawValue: down ? 0xa00 : 0xb00),
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
             subtype: 8, data1: data1, data2: -1) else { return }
-        guard let cg = ev.cgEvent else { return }
+        guard let cg = RemoteEventSource.auxiliary(ev.cgEvent) else { return }
         // Mark it as ours so our own event tap can skip it cheaply — see `syntheticEventMarker`.
         cg.setIntegerValueField(.eventSourceUserData, value: syntheticEventMarker)
         cg.post(tap: .cghidEventTap)

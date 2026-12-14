@@ -86,13 +86,13 @@ final class MacActionExecutor: ActionExecutor {
 enum Keys {
     /// One reused event source for the ~66/s hold-repeat ticks — allocating a fresh `CGEventSource`
     /// every tick is avoidable churn on a cadence meant to match the keyboard. Used by `holdRepeat`.
-    private static let sharedSource = CGEventSource(stateID: .combinedSessionState)
+    private static let sharedSource = RemoteEventSource.make()
 
     static func synthesize(_ combo: String) {
         guard let parsed = KeyMap.parse(combo) else {
             NSLog("[siriRemote] unknown keystroke '\(combo)'"); return
         }
-        let src = CGEventSource(stateID: .combinedSessionState)
+        guard let src = sharedSource else { return }
         var f: CGEventFlags = []
 
         // Press modifiers as REAL key events (not just flags) so system-level shortcuts like
@@ -140,7 +140,7 @@ enum Keys {
         guard let parsed = KeyMap.parse(combo) else {
             NSLog("[siriRemote] unknown keystroke '\(combo)'"); return nil
         }
-        let src = CGEventSource(stateID: .combinedSessionState)
+        guard let src = sharedSource else { return nil }
         var f: CGEventFlags = []
         for m in parsed.mods {
             f.insert(m.flag)
@@ -160,7 +160,7 @@ enum Keys {
     /// carries `kCGKeyboardEventAutorepeat = 1`, exactly like a real keyboard holding a key. The
     /// modifiers are NOT re-pressed — they are already held from `holdBegin`.
     static func holdRepeat(_ parsed: KeyMap.Combo) {
-        guard let mainKey = parsed.mainKey else { return }  // modifier-only chord: nothing to repeat
+        guard let mainKey = parsed.mainKey, let sharedSource else { return }  // modifier-only chord: nothing to repeat
         let e = CGEvent(keyboardEventSource: sharedSource, virtualKey: mainKey, keyDown: true)
         e?.flags = parsed.flags
         e?.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
@@ -170,7 +170,7 @@ enum Keys {
     /// Release a held combo: main key up, then modifiers up in reverse order. This is the ONLY thing
     /// that lifts a held key, so it must run on every teardown path.
     static func holdEnd(_ parsed: KeyMap.Combo) {
-        let src = CGEventSource(stateID: .combinedSessionState)
+        guard let src = sharedSource else { return }
         var f = parsed.flags
         if let mainKey = parsed.mainKey {
             let up = CGEvent(keyboardEventSource: src, virtualKey: mainKey, keyDown: false)
@@ -195,12 +195,10 @@ enum Mouse {
             guard case let .delta(dx, dy)? = payload else { return }
             let cur = NSEvent.mouseLocation
             let to = CGPoint(x: cur.x + dx, y: cur.y - dy) // AppKit y-up → CG y-down
-            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
-                    mouseCursorPosition: to, mouseButton: .left)?.post(tap: .cghidEventTap)
+            RemoteEventSource.mouse(.mouseMoved, at: to)?.post(tap: .cghidEventTap)
         case "scroll":
             guard case let .delta(dx, dy)? = payload else { return }
-            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                    wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0)?.post(tap: .cghidEventTap)
+            RemoteEventSource.scroll(x: Int32(dx), y: Int32(dy))?.post(tap: .cghidEventTap)
         default:
             NSLog("[siriRemote] unknown mouse op '\(op)'")
         }
@@ -210,10 +208,10 @@ enum Mouse {
         let pos = CGEvent(source: nil)?.location ?? .zero
         let down: CGEventType = button == .left ? .leftMouseDown : .rightMouseDown
         let up: CGEventType   = button == .left ? .leftMouseUp   : .rightMouseUp
-        CGEvent(mouseEventSource: nil, mouseType: down, mouseCursorPosition: pos, mouseButton: button)?
-            .post(tap: .cghidEventTap)
-        CGEvent(mouseEventSource: nil, mouseType: up, mouseCursorPosition: pos, mouseButton: button)?
-            .post(tap: .cghidEventTap)
+        guard let press = RemoteEventSource.mouse(down, at: pos, button: button),
+              let release = RemoteEventSource.mouse(up, at: pos, button: button) else { return }
+        press.post(tap: .cghidEventTap)
+        release.post(tap: .cghidEventTap)
     }
 }
 
