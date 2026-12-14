@@ -491,23 +491,22 @@ class RemoteInputHandler {
         }
     }
     
-    func setRemoteDevice(_ device: IOHIDDevice?) {
-        guard let device = device else {
-            releaseAllHeldKeys()
-            for d in devices {
-                IOHIDDeviceRegisterInputValueCallback(d, nil, nil)
-                IOHIDDeviceUnscheduleFromRunLoop(d, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
-                IOHIDDeviceClose(d, IOOptionBits(kIOHIDOptionsTypeNone))
-            }
-            devices.removeAll()
-            deviceSources.removeAll()
-            initialPressSuppressionDeadline.removeAll()
-            suppressedInitialButtons.removeAll()
-            return
+    func removeAllRemoteDevices() {
+        releaseAllHeldKeys()
+        for d in devices {
+            IOHIDDeviceRegisterInputValueCallback(d, nil, nil)
+            IOHIDDeviceUnscheduleFromRunLoop(d, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+            IOHIDDeviceClose(d, IOOptionBits(kIOHIDOptionsTypeNone))
         }
-        
-        guard !devices.contains(where: { $0 == device }) else { return }
-        
+        devices.removeAll()
+        deviceSources.removeAll()
+        initialPressSuppressionDeadline.removeAll()
+        suppressedInitialButtons.removeAll()
+    }
+
+    func openRemoteInterface(_ device: IOHIDDevice) -> Bool {
+        if devices.contains(device) { return true }
+
         let usagePage = IOHIDDeviceGetProperty(
             device, kIOHIDPrimaryUsagePageKey as CFString
         ) as? Int ?? -1
@@ -518,51 +517,39 @@ class RemoteInputHandler {
         // Normal operation seizes every remote interface to prevent duplicate system handling. The
         // direct-PTT diagnostic is narrower: seize only the audio interface whose raw reports we
         // need, and leave the management/button siblings non-exclusive while report 0x99 is tested.
-        let shouldSeize = usagePage != 0x20
+        var exclusive = usagePage != 0x20
             && (!directPushToTalk || (usagePage == 0x0C && usage == 0x04))
-        let openOptions = IOOptionBits(
-            shouldSeize ? kIOHIDOptionsTypeSeizeDevice : kIOHIDOptionsTypeNone
-        )
-        let openResult = IOHIDDeviceOpen(device, openOptions)
-
-        if openResult == kIOReturnSuccess {
-            rmDebug(String(format: "%@ HID device usage=0x%X/0x%X (vendor=0x%X product=0x%X)",
-                  shouldSeize ? "🔒 SEIZED" : "🔓 OPENED non-exclusive",
-                  usagePage,
-                  usage,
-                  IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? Int ?? 0,
-                  IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int ?? 0))
-            IOHIDDeviceRegisterInputValueCallback(device, inputValueCallback, Unmanaged.passUnretained(self).toOpaque())
-            if captureMic || activateMic || nativePushToTalk || directPushToTalk {
-                registerReportCapture(device)
-            }
-            if dumpReports { dumpHIDReports(device) }
-            if activateMic {
-                // Give macOS a moment to finish HOGP setup / notification subscribe before writing.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                    self?.sendMicActivation(device)
-                }
-            }
-            recordOpenedInterface(device)
-            IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
-        } else {
-            rmDebug(String(format: "⚠️ FAILED to %@ HID device usage=0x%X/0x%X (IOReturn=0x%X) — retrying non-exclusive",
-                           shouldSeize ? "seize" : "open", usagePage, usage, openResult))
-            if IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess {
-                IOHIDDeviceRegisterInputValueCallback(device, inputValueCallback, Unmanaged.passUnretained(self).toOpaque())
-                if captureMic || activateMic || nativePushToTalk || directPushToTalk {
-                    registerReportCapture(device)
-                }
-                if dumpReports { dumpHIDReports(device) }
-                if activateMic {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                        self?.sendMicActivation(device)
-                    }
-                }
-                recordOpenedInterface(device)
-                IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+        let options = IOOptionBits(exclusive ? kIOHIDOptionsTypeSeizeDevice : kIOHIDOptionsTypeNone)
+        var result = IOHIDDeviceOpen(device, options)
+        if exclusive && result != kIOReturnSuccess {
+            rmDebug(String(format: "⚠️ FAILED to seize HID device usage=0x%X/0x%X (IOReturn=0x%X) — retrying non-exclusive",
+                           usagePage, usage, result))
+            exclusive = false
+            result = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
+        }
+        let vendor = IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? Int ?? 0
+        let product = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int ?? 0
+        guard result == kIOReturnSuccess else {
+            rmDebug(String(format: "⚠️ FAILED to open HID device usage=0x%X/0x%X (vendor=0x%X product=0x%X IOReturn=0x%X)",
+                           usagePage, usage, vendor, product, result))
+            return false
+        }
+        rmDebug(String(format: "%@ HID device usage=0x%X/0x%X (vendor=0x%X product=0x%X)",
+                       exclusive ? "🔒 SEIZED" : "🔓 OPENED non-exclusive", usagePage, usage, vendor, product))
+        IOHIDDeviceRegisterInputValueCallback(device, inputValueCallback, Unmanaged.passUnretained(self).toOpaque())
+        if captureMic || activateMic || nativePushToTalk || directPushToTalk {
+            registerReportCapture(device)
+        }
+        if dumpReports { dumpHIDReports(device) }
+        if activateMic {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                guard let self, self.devices.contains(device) else { return }
+                self.sendMicActivation(device)
             }
         }
+        recordOpenedInterface(device)
+        IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+        return true
     }
 
     /// Remove only the interface reported by IOHIDManager. Another physical Siri Remote may still
