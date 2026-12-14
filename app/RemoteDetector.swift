@@ -9,25 +9,6 @@ import Foundation
 import IOKit
 import IOKit.hid
 
-/// Append diagnostic line to /tmp/hypervibe.log (unified-log redacts NSLog under hardened runtime).
-private let rmDebugLock = NSLock()
-
-func rmDebug(_ msg: String) {
-    rmDebugLock.lock()
-    defer { rmDebugLock.unlock() }
-    let line = "\(Date()) \(msg)\n"
-    if let data = line.data(using: .utf8) {
-        let path = "/tmp/hypervibe.log"
-        if let fh = FileHandle(forWritingAtPath: path) {
-            fh.seekToEndOfFile()
-            fh.write(data)
-            try? fh.close()
-        } else {
-            try? data.write(to: URL(fileURLWithPath: path))
-        }
-    }
-}
-
 /// Tracks HID interfaces by their actual IOHID identity. One physical Siri Remote publishes
 /// several interfaces, and two same-model remotes publish the same vendor/product pair, so neither
 /// product IDs nor a single `currentDevice` can represent connection lifetime correctly.
@@ -53,7 +34,7 @@ struct RemoteInterfaceRegistry<Key: Hashable> {
 }
 
 enum RemoteDeviceEvent {
-    case added(IOHIDDevice, connectedInterfaceCount: Int)
+    case added
     case removed(IOHIDDevice, remainingInterfaceCount: Int)
     case reset
 
@@ -68,7 +49,8 @@ enum RemoteDeviceEvent {
 
 class RemoteDetector {
     private var manager: IOHIDManager?
-    private var deviceCallback: ((RemoteDeviceEvent) -> Void)?
+    private let openInterface: (IOHIDDevice) -> Bool
+    private let deviceCallback: (RemoteDeviceEvent) -> Void
     private var interfaceRegistry = RemoteInterfaceRegistry<IOHIDDevice>()
     
     private let appleVendorID: Int = 0x004C
@@ -81,14 +63,33 @@ class RemoteDetector {
                 // not "Siri Remote", so it must be matched by product ID here.
     ]
     
-    init(deviceCallback: @escaping (RemoteDeviceEvent) -> Void) {
+    init(openInterface: @escaping (IOHIDDevice) -> Bool,
+         deviceCallback: @escaping (RemoteDeviceEvent) -> Void) {
+        self.openInterface = openInterface
         self.deviceCallback = deviceCallback
     }
     
     func startDetection() {
         rmDebug(String(format: "🛰 starting HID detection (vendor=0x%X)", appleVendorID))
-        manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-        guard let manager = manager else {
+        // Startup is passive: never surprise the user with a TCC prompt before the setup screen has
+        // explained why access is needed. The explicit request lives in SystemReadiness. Once the
+        // user grants it, AppDelegate recreates this manager immediately — no relaunch required.
+        if #available(macOS 10.15, *) {
+            let granted = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)
+                == kIOHIDAccessTypeGranted
+            rmDebug("🔐 Input Monitoring access: " + (granted
+                ? "granted"
+                : "NOT granted — use HyperVibe → System Check to enable it"))
+            guard granted else { return }
+        }
+
+        // Discovery only. A bulk manager open can return one unsupported interface's error
+        // even while the remote's button interfaces are usable. The input handler opens,
+        // registers and schedules each recognized interface independently.
+        guard self.manager == nil else { return }
+        let options = IOHIDManagerOptions.independentDevices.rawValue
+        manager = IOHIDManagerCreate(kCFAllocatorDefault, options)
+        guard let manager else {
             rmDebug("⚠️ IOHIDManagerCreate returned nil")
             return
         }
@@ -118,40 +119,21 @@ class RemoteDetector {
         IOHIDManagerRegisterDeviceMatchingCallback(manager, deviceAddedCallback, Unmanaged.passUnretained(self).toOpaque())
         IOHIDManagerRegisterDeviceRemovalCallback(manager, deviceRemovedCallback, Unmanaged.passUnretained(self).toOpaque())
 
-        // Startup is passive: never surprise the user with a TCC prompt before the setup screen has
-        // explained why access is needed. The explicit request lives in SystemReadiness. Once the
-        // user grants it, AppDelegate recreates this manager immediately — no relaunch required.
-        if #available(macOS 10.15, *) {
-            let granted = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)
-                == kIOHIDAccessTypeGranted
-            rmDebug("🔐 Input Monitoring access: " + (granted
-                ? "granted"
-                : "NOT granted — use HyperVibe → System Check to enable it"))
-            guard granted else { return }
-        }
-
-        let openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-        guard openResult == kIOReturnSuccess else {
-            rmDebug(String(format: "⚠️ IOHIDManagerOpen failed (IOReturn=0x%X) — likely Input Monitoring not granted", openResult))
-            return
-        }
-        rmDebug("🛰 IOHIDManagerOpen success")
-
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.enumerateAllDevices()
+            guard let self, self.manager === manager else { return }
+            self.enumerateAllDevices()
         }
     }
     
     func stopDetection() {
         if let manager = manager {
             IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
-            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
             self.manager = nil
         }
         interfaceRegistry.removeAll()
-        deviceCallback?(.reset)
+        deviceCallback(.reset)
     }
     
     private func enumerateAllDevices() {
@@ -169,9 +151,7 @@ class RemoteDetector {
             let pu  = IOHIDDeviceGetProperty(device, kIOHIDPrimaryUsageKey as CFString) as? Int ?? -1
             rmDebug(String(format: "🛰 candidate vendor=0x%X product=0x%X usagePage=0x%X usage=0x%X name=%@",
                            v, p, pup, pu, n))
-            if isSiriRemote(device) {
-                handleDeviceAdded(device)
-            }
+            handleDeviceAdded(device)
         }
     }
     
@@ -193,13 +173,15 @@ class RemoteDetector {
     }
     
     func handleDeviceAdded(_ device: IOHIDDevice) {
-        guard isSiriRemote(device) else { return }
+        guard let manager, isSiriRemote(device) else { return }
 
         // IOHIDManager is scheduled on the main run loop, but keep the mutation explicitly on main
         // for callers such as tests/enumeration that may invoke this method from another thread.
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.manager != nil,
-                  self.interfaceRegistry.add(device) else { return }
+            guard let self, self.manager === manager,
+                  !self.interfaceRegistry.interfaces.contains(device),
+                  self.openInterface(device) else { return }
+            self.interfaceRegistry.add(device)
             let vendorID = IOHIDDeviceGetProperty(
                 device, kIOHIDVendorIDKey as CFString
             ) as? Int ?? 0
@@ -213,23 +195,21 @@ class RemoteDetector {
                 print("✅ Siri Remote connected: \(productName) (Vendor: 0x\(String(vendorID, radix: 16, uppercase: true)), Product: 0x\(String(productID, radix: 16, uppercase: true)))")
             }
             rmDebug("🛰 interface connected name=\(productName) activeInterfaces=\(self.interfaceRegistry.count)")
-            self.deviceCallback?(.added(
-                device, connectedInterfaceCount: self.interfaceRegistry.count
-            ))
+            self.deviceCallback(.added)
         }
     }
     
     func handleDeviceRemoved(_ device: IOHIDDevice) {
-        guard isSiriRemote(device) else { return }
-
+        guard let manager else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.interfaceRegistry.remove(device) else { return }
+            guard let self, self.manager === manager,
+                  self.interfaceRegistry.remove(device) else { return }
             let remaining = self.interfaceRegistry.count
             let productName = IOHIDDeviceGetProperty(
                 device, kIOHIDProductKey as CFString
             ) as? String ?? "Unknown"
             rmDebug("🛰 interface disconnected name=\(productName) activeInterfaces=\(remaining)")
-            self.deviceCallback?(.removed(device, remainingInterfaceCount: remaining))
+            self.deviceCallback(.removed(device, remainingInterfaceCount: remaining))
             if remaining == 0 {
                 print("❌ Siri Remote disconnected: \(productName)")
             }

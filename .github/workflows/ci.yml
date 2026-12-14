@@ -36,3 +36,5 @@ jobs:
         run: ./build.sh
       - name: Replay remote ring and reconnect regressions
         run: bash app/tests/ring/run.sh
+      - name: Replay HID startup and button mappings
+        run: bash app/tests/hid/run.sh

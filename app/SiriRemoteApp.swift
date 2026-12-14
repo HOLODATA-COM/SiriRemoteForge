@@ -1670,18 +1670,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         
         // Start remote detection
-        remoteDetector = RemoteDetector { [weak self] event in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                let connected = event.isConnected
-                switch event {
-                case let .added(device, _):
-                    self.remoteInputHandler?.setRemoteDevice(device)
-                case let .removed(device, _):
-                    self.remoteInputHandler?.removeRemoteDevice(device)
-                case .reset:
-                    self.remoteInputHandler?.setRemoteDevice(nil)
-                }
+        remoteDetector = RemoteDetector(openInterface: { [weak self] device in
+            self?.remoteInputHandler?.openRemoteInterface(device) ?? false
+        }) { [weak self] event in
+            guard let self = self else { return }
+            switch event {
+            case .added: break
+            case let .removed(device, _):
+                self.remoteInputHandler?.removeRemoteDevice(device)
+            case .reset:
+                self.remoteInputHandler?.removeAllRemoteDevices()
+            }
+            let connected = event.isConnected
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
                 self.menuBarManager.updateConnectionStatus(connected: connected)
                 self.settingsModel?.connected = connected
                 self.demoModeWindow?.setConnected(connected)
@@ -1998,10 +2000,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Quitting must not leave the left mouse button held down. Sticky drag survives the button
         // and the finger by design, so the process ending is otherwise no reason for it to stop.
-        // Synchronously, not through `stopDetection`'s device callback: that reaches
-        // `releaseAllHeldKeys` via `DispatchQueue.main.async`, which may never run during
-        // termination. Anything system-visible has to be undone on this thread, now.
-        remoteInputHandler?.setRemoteDevice(nil)
+        // Stopping detection synchronously releases input held by its opened interfaces.
+        remoteDetector?.stopDetection()
         remoteInputHandler?.endStickyDrag()
 
         // Flush a debounced tune write instead of letting it die with the process. config.jsonc is
@@ -2021,7 +2021,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             remoteInputHandler?.setDirectPushToTalk(false)
         }
         touchHandler?.stop()
-        remoteDetector?.stopDetection()
         mediaKeyInterceptor?.stop()
         // Drop producerActive in the shm ring so a consumer never waits on a dead producer
         // (stop() is idempotent — cleanup runs on both termination paths).

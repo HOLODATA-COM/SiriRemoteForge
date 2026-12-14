@@ -13,6 +13,7 @@ SWIFT_FILES=(
     "SiriRemoteApp.swift"
     "MenuBarManager.swift"
     "UpdateManager.swift"
+    "RemoteLog.swift"
     "RemoteDetector.swift"
     "RemoteInputHandler.swift"
     "GATTDiagnostics.swift"
