@@ -1,5 +1,6 @@
 #include "MultitouchSupport.h"
 
+void setRemoteSurfacesAvailable(bool available);
 void replaceFirstService(void);
 void refreshFirstWrapper(void);
 void failNextStart(void);

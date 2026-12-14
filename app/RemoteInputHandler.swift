@@ -458,6 +458,9 @@ class RemoteInputHandler {
     /// Last observed state grouped first by physical remote, then collapsed to the app-level edge.
     /// This deduplicates mirrored interfaces without treating two remotes as the same device.
     private var remoteButtonState = MultiRemoteButtonState<String, String>()
+    // The clickpad can remain connected after the interface that sent Select-down disappears.
+    // Track mirrored downs so the last such interface can cancel an interrupted click.
+    private var selectReporters = Set<IOHIDDevice>()
     
     init(cursorController: CursorController, menuBarManager: MenuBarManager) {
         self.cursorController = cursorController
@@ -514,10 +517,10 @@ class RemoteInputHandler {
             device, kIOHIDPrimaryUsageKey as CFString
         ) as? Int ?? -1
 
-        // Normal operation seizes every remote interface to prevent duplicate system handling. The
-        // direct-PTT diagnostic is narrower: seize only the audio interface whose raw reports we
-        // need, and leave the management/button siblings non-exclusive while report 0x99 is tested.
-        var exclusive = usagePage != 0x20
+        // MultitouchSupport needs the digitizer while we handle buttons. Even a brief seize
+        // can interrupt that stream. Keep it and the IR/radio interfaces shared from the start.
+        // The direct-PTT diagnostic requests exclusive access only for audio.
+        var exclusive = usagePage != kHIDPage_Digitizer && usagePage != 0x20
             && (!directPushToTalk || (usagePage == 0x0C && usage == 0x04))
         let options = IOOptionBits(exclusive ? kIOHIDOptionsTypeSeizeDevice : kIOHIDOptionsTypeNone)
         var result = IOHIDDeviceOpen(device, options)
@@ -564,6 +567,15 @@ class RemoteInputHandler {
         IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
         devices.remove(at: index)
         deviceSources[device] = nil
+        if selectReporters.remove(device) != nil,
+           !selectReporters.contains(where: { deviceSources[$0] == source }) {
+            suppressedInitialButtons[source]?.remove("select")
+            if remoteButtonState.update(source: source, button: "select", pressed: false) == .globalUp {
+                endPressScopedWork("select")
+                endStickyDrag()
+                onPhysicalButtonStateChanged?("select", false)
+            }
+        }
         if !deviceSources.values.contains(source) {
             initialPressSuppressionDeadline[source] = nil
             suppressedInitialButtons[source] = nil
@@ -775,7 +787,7 @@ class RemoteInputHandler {
     func handleInputValue(_ value: IOHIDValue) {
         let element = IOHIDValueGetElement(value)
         let sourceDevice = IOHIDElementGetDevice(element)
-        let source = deviceSources[sourceDevice] ?? remoteSourceID(for: sourceDevice)
+        guard let source = deviceSources[sourceDevice] else { return }
         let usagePage = IOHIDElementGetUsagePage(element)
         let usage = IOHIDElementGetUsage(element)
         let intValue = IOHIDValueGetIntegerValue(value)
@@ -788,6 +800,13 @@ class RemoteInputHandler {
         onButtonActivity?()
 
         let isPressed = (intValue == 1)
+        if buttonName == "select" {
+            if isPressed {
+                selectReporters.insert(sourceDevice)
+            } else {
+                selectReporters = selectReporters.filter { deviceSources[$0] != source }
+            }
+        }
         let transition = remoteButtonState.update(
             source: source, button: buttonName, pressed: isPressed
         )
@@ -1975,6 +1994,7 @@ class RemoteInputHandler {
             endPressScopedWork(name)
         }
         remoteButtonState.removeAll()
+        selectReporters.removeAll()
         voiceModeChord.reset()
         onPhysicalButtonStateReset?()
         // Sticky drag is designed to outlive letting go of the button AND the pad, so nothing else
