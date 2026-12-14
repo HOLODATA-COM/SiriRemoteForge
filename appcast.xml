@@ -12,43 +12,45 @@
 
         <!-- hypervibe:beta:start -->
     <item>
-        <title>HyperVibe 0.2.0-beta.10</title>
-        <link>https://github.com/HOLODATA-COM/SiriRemoteForge/releases/tag/v0.2.0-beta.10</link>
-        <pubDate>Mon, 23 Nov 2026 01:57:59 +1100</pubDate>
-        <sparkle:version>2002010</sparkle:version>
-        <sparkle:shortVersionString>0.2.0-beta.10</sparkle:shortVersionString>
+        <title>HyperVibe 0.2.0-beta.11</title>
+        <link>https://github.com/HOLODATA-COM/SiriRemoteForge/releases/tag/v0.2.0-beta.11</link>
+        <pubDate>Mon, 14 Dec 2026 19:36:14 +1100</pubDate>
+        <sparkle:version>2002011</sparkle:version>
+        <sparkle:shortVersionString>0.2.0-beta.11</sparkle:shortVersionString>
             <sparkle:channel>beta</sparkle:channel>
         <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
         <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
         <description sparkle:format="markdown"><![CDATA[
-# HyperVibe 0.2.0-beta.10
+# HyperVibe 0.2.0-beta.11
 
-This macOS update fixes three cases where the Siri Remote’s outer ring could appear to stop scrolling.
+This macOS update fixes a case where a paired Siri Remote could move the pointer while its buttons never lit up in Demo Remote or triggered their mappings. A user reported this on macOS 27.2.1 with a third-generation USB-C Siri Remote, after granting Input Monitoring.
 
-- **Holding the layer key to scroll.** Hold the layer key, turn the ring for horizontal scrolling, then release the key. Your previous layer is restored. A tap on the layer key still switches layers.
-- **Reconnecting a remote.** When macOS reconnects a touch surface under the same device ID, HyperVibe attaches to the new service. A second connected remote can keep scrolling while the first recovers.
-- **Starting the next gesture.** If a button press interrupts scrolling or a finger-up report goes missing, the next contact gets a fresh start. Horizontal scrolling also sends its end event when a gesture is interrupted.
+## What changed since beta.10
 
-## Updating from beta.9
+- HyperVibe discovers HID devices and opens each recognized remote interface separately. An unsupported interface can no longer stop startup for every button or prevent detection of a remote connected later.
+- The connection indicator now updates after a remote interface opens successfully. If opening an interface fails, the diagnostic log identifies its product, usage and IOKit error code. This makes a device failure distinguishable from a missing Input Monitoring grant.
+- The button handler still tries shared access when exclusive access fails. Play/Pause and other mapped buttons can use the interfaces that open successfully.
 
-On Apple silicon running macOS 13 or later, open HyperVibe’s menu and choose **Check for Updates…**. The App update contains all three fixes.
+## Updating from beta.10
 
-For a manual update, download `HyperVibe-0.2.0-beta.10-macOS-arm64.zip`. For a first installation including the microphone services, use `HyperVibe-Full-Setup-0.2.0-beta.10-arm64.pkg`. The legacy Full Setup ZIP is also available. Public App bundles are ad-hoc signed. The Installer is unsigned and the downloads are unnotarized.
+On an existing beta installation, open the HyperVibe menu and choose **Check for Updates…**. This is an App-only fix. Existing microphone services can stay installed.
 
-## Verification
+For a manual update, download `HyperVibe-0.2.0-beta.11-macOS-arm64.zip`. For a first installation with microphone support, use `HyperVibe-Full-Setup-0.2.0-beta.11-arm64.pkg`. The legacy Full Setup ZIP is also available. Requires Apple silicon and macOS 13 or later. Public App bundles are ad-hoc signed. The Installer is unsigned and the downloads are unnotarized.
 
-The release includes automated touch-frame and device-reconnection regressions alongside the existing core test suite. The tests replay missing lift events, overlapping reports from two remotes and reused device IDs without sending input to the desktop.
+## Checking the fix
+
+Open **Demo Remote** from the menu bar and press a physical button that has a mapping. Its on-screen counterpart should light up while held, and the configured action should work. Automated tests replay the reported interface error, normal button mappings and reconnection. Confirmation from the original reporter is pending.
 
         ]]></description>
-        <enclosure url="https://github.com/HOLODATA-COM/SiriRemoteForge/releases/download/v0.2.0-beta.10/HyperVibe-0.2.0-beta.10-macOS-arm64.zip"
-                   length="4401613"
+        <enclosure url="https://github.com/HOLODATA-COM/SiriRemoteForge/releases/download/v0.2.0-beta.11/HyperVibe-0.2.0-beta.11-macOS-arm64.zip"
+                   length="4384101"
                    type="application/octet-stream"
-                   sparkle:edSignature="K6J39yNDEECIX2gNtHG7nPll/uy4eM8kAy+xKTUldC496kLEJlO9zW7ADHJahcwgzUqxEJb3LSN/HlcoEUEWBg==" />
+                   sparkle:edSignature="tHCdBczIFHcfO0kTK276MiYLeVzMboPwp2rhnrEbUpP37bFXSol9AQUMdmbEpmS7qj70jS5zk5oTXxC39XvHDA==" />
     </item>
         <!-- hypervibe:beta:end -->
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: ZEVhif3obJdPo5gX3GJPdtgE3K1GQZHQOGvzq6xkKHrvHzzI6sYqf4O21pMznTK/E6+WaZI8TwGNERtXN5kODw==
-length: 3079
+edSignature: v0jCR0y0M+Zgg7h955rUrQOuiBmAH3OeCr6e49mRV2BSRTPuQ6kVrZ/gPW6IJyj9O0ycdcGiFWoLKultjWCJCA==
+length: 3421
 -->
