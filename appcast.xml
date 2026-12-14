@@ -12,45 +12,30 @@
 
         <!-- hypervibe:beta:start -->
     <item>
-        <title>HyperVibe 0.2.0-beta.11</title>
-        <link>https://github.com/HOLODATA-COM/SiriRemoteForge/releases/tag/v0.2.0-beta.11</link>
-        <pubDate>Mon, 14 Dec 2026 19:36:14 +1100</pubDate>
-        <sparkle:version>2002011</sparkle:version>
-        <sparkle:shortVersionString>0.2.0-beta.11</sparkle:shortVersionString>
+        <title>HyperVibe 0.2.0-beta.12</title>
+        <link>https://github.com/HOLODATA-COM/SiriRemoteForge/releases/tag/v0.2.0-beta.12</link>
+        <pubDate>Mon, 14 Dec 2026 23:31:37 +1100</pubDate>
+        <sparkle:version>2002012</sparkle:version>
+        <sparkle:shortVersionString>0.2.0-beta.12</sparkle:shortVersionString>
             <sparkle:channel>beta</sparkle:channel>
         <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
         <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
         <description sparkle:format="markdown"><![CDATA[
-# HyperVibe 0.2.0-beta.11
+# HyperVibe 0.2.0-beta.12
 
-This macOS update fixes a case where a paired Siri Remote could move the pointer while its buttons never lit up in Demo Remote or triggered their mappings. A user reported this on macOS 27.2.1 with a third-generation USB-C Siri Remote, after granting Input Monitoring.
-
-## What changed since beta.10
-
-- HyperVibe discovers HID devices and opens each recognized remote interface separately. An unsupported interface can no longer stop startup for every button or prevent detection of a remote connected later.
-- The connection indicator now updates after a remote interface opens successfully. If opening an interface fails, the diagnostic log identifies its product, usage and IOKit error code. This makes a device failure distinguishable from a missing Input Monitoring grant.
-- The button handler still tries shared access when exclusive access fails. Play/Pause and other mapped buttons can use the interfaces that open successfully.
-
-## Updating from beta.10
-
-On an existing beta installation, open the HyperVibe menu and choose **Check for Updates…**. This is an App-only fix. Existing microphone services can stay installed.
-
-For a manual update, download `HyperVibe-0.2.0-beta.11-macOS-arm64.zip`. For a first installation with microphone support, use `HyperVibe-Full-Setup-0.2.0-beta.11-arm64.pkg`. The legacy Full Setup ZIP is also available. Requires Apple silicon and macOS 13 or later. Public App bundles are ad-hoc signed. The Installer is unsigned and the downloads are unnotarized.
-
-## Checking the fix
-
-Open **Demo Remote** from the menu bar and press a physical button that has a mapping. Its on-screen counterpart should light up while held, and the configured action should work. Automated tests replay the reported interface error, normal button mappings and reconnection. Confirmation from the original reporter is pending.
+- Fixes clickpad input stopping when Siri Remote buttons are active.
+- Prevents an interrupted centre click from starting a drag when the button interface disconnects.
 
         ]]></description>
-        <enclosure url="https://github.com/HOLODATA-COM/SiriRemoteForge/releases/download/v0.2.0-beta.11/HyperVibe-0.2.0-beta.11-macOS-arm64.zip"
-                   length="4384101"
+        <enclosure url="https://github.com/HOLODATA-COM/SiriRemoteForge/releases/download/v0.2.0-beta.12/HyperVibe-0.2.0-beta.12-macOS-arm64.zip"
+                   length="4386905"
                    type="application/octet-stream"
-                   sparkle:edSignature="tHCdBczIFHcfO0kTK276MiYLeVzMboPwp2rhnrEbUpP37bFXSol9AQUMdmbEpmS7qj70jS5zk5oTXxC39XvHDA==" />
+                   sparkle:edSignature="23Ke1ipRDfBetyZR6poejSZ5sqwAUd1U7Voc41qfuMP6qo1zv8llExtn394oV1izY6ayklm3b6EJD+N4D7EpDg==" />
     </item>
         <!-- hypervibe:beta:end -->
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: v0jCR0y0M+Zgg7h955rUrQOuiBmAH3OeCr6e49mRV2BSRTPuQ6kVrZ/gPW6IJyj9O0ycdcGiFWoLKultjWCJCA==
-length: 3421
+edSignature: kT8xkC2rw/kfFRbBZT3ZJBRb9n0lviJ9s0KqbKVXmRTamXL55j88fKXBqo+gWLENd+uXF9wqbdIvQJYnH0DGCg==
+length: 1742
 -->
