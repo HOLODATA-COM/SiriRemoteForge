@@ -225,6 +225,33 @@ enum ThinkingOrbEntranceMath {
     }
 }
 
+/// Resolve the same calibrated RGB blend used by NSColor once per frame, rather than converting
+/// two NSColors for every particle. The bitmap uses this profile too, avoiding per-path ColorSync.
+struct ThinkingOrbInk {
+    static let colorSpace = NSColorSpace.genericRGB.cgColorSpace!
+    private let red: CGFloat
+    private let green: CGFloat
+    private let blue: CGFloat
+
+    init(tint: NSColor) {
+        let device = tint.usingColorSpace(.deviceRGB) ?? tint
+        let rgb = device.usingColorSpace(.genericRGB) ?? .white
+        red = rgb.redComponent
+        green = rgb.greenComponent
+        blue = rgb.blueComponent
+    }
+
+    func color(white: Double, alpha: Double) -> CGColor {
+        let fraction = CGFloat(0.38 + (1 - min(1, max(0, white))) * 0.45)
+        return CGColor(colorSpace: Self.colorSpace, components: [
+            red + (1 - red) * fraction,
+            green + (1 - green) * fraction,
+            blue + (1 - blue) * fraction,
+            CGFloat(min(1, max(0, alpha))),
+        ])!
+    }
+}
+
 final class ThinkingOrbCanvasView: NSView {
     private static let orbSize = 84.0
     private static let particleRadiusScale = 1.14
@@ -266,7 +293,8 @@ final class ThinkingOrbCanvasView: NSView {
 
     var onVisualRadiusChange: ((CGFloat) -> Void)?
 
-    private var frameTimer: Timer?
+    private var frameClock: OrbDisplayLink?
+    private var renderContext: CGContext?
     private var lastFrameAt: CFTimeInterval = 0
     private var lastMeterAt: CFTimeInterval = 0
     private var targetHistory = [Double](repeating: 0, count: 10)
@@ -293,11 +321,16 @@ final class ThinkingOrbCanvasView: NSView {
 
     override var isOpaque: Bool { false }
     override var allowsVibrancy: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        let clock = OrbDisplayLink(view: self)
+        clock.onFrame = { [weak self] in self?.advanceFrame() }
+        frameClock = clock
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
         setAccessibilityLabel(state.label)
@@ -307,24 +340,24 @@ final class ThinkingOrbCanvasView: NSView {
 
     deinit { stopAnimating() }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        frameClock?.viewMovedToWindow()
+    }
+
     func startAnimating() {
-        guard frameTimer == nil else { return }
-        lastFrameAt = CACurrentMediaTime()
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            frameClock?.stop()
             needsDisplay = true
             return
         }
-        let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
-            self?.advanceFrame()
-        }
-        timer.tolerance = 0.002
-        RunLoop.main.add(timer, forMode: .common)
-        frameTimer = timer
+        guard frameClock?.isRunning != true else { return }
+        lastFrameAt = CACurrentMediaTime()
+        frameClock?.start()
     }
 
     func stopAnimating() {
-        frameTimer?.invalidate()
-        frameTimer = nil
+        frameClock?.stop()
         lastFrameAt = 0
     }
 
@@ -442,6 +475,7 @@ final class ThinkingOrbCanvasView: NSView {
     func particlesAreHiddenForTesting() -> Bool { particlesHidden }
 
     func setTint(_ color: NSColor, animated: Bool = true) {
+        guard color != tint || (!animated && tintStartedAt > 0) else { return }
         let now = CACurrentMediaTime()
         previousTint = renderedTint(at: now)
         tint = color
@@ -526,9 +560,57 @@ final class ThinkingOrbCanvasView: NSView {
         needsDisplay = true
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        renderContext = nil
+        needsDisplay = true
+    }
+
+    override func updateLayer() {
+        let drawStarted = CACurrentMediaTime()
+        defer { frameClock?.recordDraw(duration: CACurrentMediaTime() - drawStarted) }
+        let scale = window?.backingScaleFactor ?? 2
+        let width = Int(ceil(bounds.width * scale))
+        let height = Int(ceil(bounds.height * scale))
+        guard width > 0, height > 0 else { layer?.contents = nil; return }
+        if renderContext?.width != width || renderContext?.height != height {
+            renderContext = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: ThinkingOrbInk.colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                    | CGBitmapInfo.byteOrder32Little.rawValue
+            )
+        }
+        guard let context = renderContext else { return }
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        context.saveGState()
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -bounds.minX, y: -bounds.minY)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            drawContents(at: CACurrentMediaTime())
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        context.restoreGState()
+        // An immutable image avoids AppKit's synchronous backing-store recycling and repeated
+        // display-list rasterization for this continuously changing vibrant view. The geometry,
+        // colors, painter order and visual-effect parent remain shared with the snapshot path.
+        guard let image = context.makeImage() else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contentsScale = scale
+        layer?.contents = image
+        CATransaction.commit()
+    }
+
+    // Keep direct drawing available for AppKit bitmap snapshots and visual comparison.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let now = CACurrentMediaTime()
+        drawContents(at: CACurrentMediaTime())
+    }
+
+    private func drawContents(at now: CFTimeInterval) {
         if !particlesHidden {
             let authored = authoredFrame(at: now)
             reportVisualRadius(of: authored, at: now)
@@ -551,7 +633,8 @@ final class ThinkingOrbCanvasView: NSView {
 
     private func advanceFrame() {
         let now = CACurrentMediaTime()
-        let delta = lastFrameAt > 0 ? min(0.05, max(0, now - lastFrameAt)) : 1 / 60
+        let delta = lastFrameAt > 0 ? min(0.05, max(0, now - lastFrameAt))
+            : 1 / Double(frameClock?.requestedRate ?? 60)
         lastFrameAt = now
         if lastMeterAt > 0, now - lastMeterAt > 0.12 {
             let decay = pow(0.055, delta)
@@ -831,15 +914,14 @@ final class ThinkingOrbCanvasView: NSView {
     private func draw(_ frame: ThinkingOrbFrame, tint: NSColor) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let originX = (Double(bounds.width) - Self.orbSize) / 2
-        let resolvedTint = tint.usingColorSpace(.deviceRGB) ?? tint
+        let ink = ThinkingOrbInk(tint: tint)
         context.saveGState()
         context.translateBy(x: originX, y: Self.orbOriginY + Self.orbSize)
         context.scaleBy(x: 1, y: -1)
 
         for line in frame.lines {
             let white = min(1, max(0, line.white))
-            context.setStrokeColor(inkColor(tint: resolvedTint, white: white,
-                                            alpha: min(1, max(0, line.alpha))).cgColor)
+            context.setStrokeColor(ink.color(white: white, alpha: line.alpha))
             context.setLineWidth(line.width * 1.08)
             context.beginPath()
             context.move(to: CGPoint(x: line.x1, y: line.y1))
@@ -848,26 +930,12 @@ final class ThinkingOrbCanvasView: NSView {
         }
         for dot in frame.dots {
             let white = min(1, max(0, dot.white))
-            context.setFillColor(inkColor(tint: resolvedTint, white: white,
-                                          alpha: min(1, max(0, dot.alpha))).cgColor)
+            context.setFillColor(ink.color(white: white, alpha: dot.alpha))
             let radius = dot.r * Self.particleRadiusScale
             context.fillEllipse(in: CGRect(x: dot.x - radius, y: dot.y - radius,
                                            width: radius * 2, height: radius * 2))
         }
         context.restoreGState()
-    }
-
-    /// Preserve the upstream front/back depth signal while expressing it through the active
-    /// Layer hue. This changes neither geometry nor alpha and adds no outline around the sphere.
-    private func inkColor(tint: NSColor, white: Double, alpha: Double) -> NSColor {
-        let frontness = CGFloat(1 - white)
-        // The orb sits on a deliberately dark vibrant material. Keep every depth layer on the
-        // bright side of its Layer hue so an unrelated app's appearance cannot turn the dots
-        // black over a dark webpage or terminal.
-        let anchor = NSColor.white
-        let fraction = 0.38 + frontness * 0.45
-        let colored = tint.blended(withFraction: fraction, of: anchor) ?? tint
-        return colored.withAlphaComponent(CGFloat(alpha))
     }
 
     private func drawLabel(at time: CFTimeInterval) {

@@ -6,8 +6,9 @@ final class CursorController {
     var isClickActive = false, isDragging = false
     var wheels = 0, moves = 0, clicks = 0
     var phases: [ContinuousScrollPhase] = []
-    func mouseDown() {}
-    func mouseUp() {}
+    var downs = 0, ups = 0
+    func mouseDown() -> Bool { downs += 1; return true }
+    func mouseUp() { ups += 1 }
     func resetMoveAccumulator() {}
     func performClick() { clicks += 1 }
     func moveCursor(deltaX: CGFloat, deltaY: CGFloat) { moves += 1 }

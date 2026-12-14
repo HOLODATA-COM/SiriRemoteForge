@@ -163,8 +163,7 @@ class CursorController {
         let target = clampToDisplays(CGPoint(x: pos.x + moveX, y: pos.y + moveY), from: pos)
 
         let eventType: CGEventType = isDragging ? .leftMouseDragged : .mouseMoved
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: eventType,
-                                  mouseCursorPosition: target, mouseButton: .left) else { return }
+        guard let event = RemoteEventSource.mouse(eventType, at: target) else { return }
         event.post(tap: .cghidEventTap)
     }
 
@@ -181,44 +180,39 @@ class CursorController {
         }
         lastClickTime = now
 
-        // Mouse down
-        guard let downEvent = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: currentPosition, mouseButton: .left) else {
-            return
+        // Construct both edges before posting either. Never sleep on the HID run loop.
+        guard let down = RemoteEventSource.mouse(.leftMouseDown, at: currentPosition),
+              let up = RemoteEventSource.mouse(.leftMouseUp, at: currentPosition) else { return }
+        for event in [down, up] {
+            event.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+            event.post(tap: .cghidEventTap)
         }
-        downEvent.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
-        downEvent.post(tap: CGEventTapLocation.cghidEventTap)
-
-        // Small delay
-        usleep(10000) // 10ms
-
-        // Mouse up
-        guard let upEvent = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: currentPosition, mouseButton: .left) else {
-            return
-        }
-        upEvent.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
-        upEvent.post(tap: CGEventTapLocation.cghidEventTap)
     }
 
-    func mouseDown() {
-        let currentPosition = CGEvent(source: nil)?.location ?? .zero
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: currentPosition, mouseButton: .left) else {
-            return
-        }
-        event.post(tap: CGEventTapLocation.cghidEventTap)
+    // Only the main-thread Select handler owns this pair. Reserve the release up front.
+    private var dragRelease: CGEvent?
+
+    func mouseDown() -> Bool {
+        guard dragRelease == nil, let position = CGEvent(source: nil)?.location,
+              let down = RemoteEventSource.mouse(.leftMouseDown, at: position),
+              let up = RemoteEventSource.mouse(.leftMouseUp, at: position) else { return false }
+        dragRelease = up
+        down.post(tap: .cghidEventTap)
+        return true
     }
 
     func mouseUp() {
-        let currentPosition = CGEvent(source: nil)?.location ?? .zero
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: currentPosition, mouseButton: .left) else {
-            return
-        }
-        event.post(tap: CGEventTapLocation.cghidEventTap)
+        guard let up = dragRelease else { return }
+        dragRelease = nil
+        if let position = CGEvent(source: nil)?.location { up.location = position }
+        up.timestamp = DispatchTime.now().uptimeNanoseconds
+        up.post(tap: .cghidEventTap)
     }
 
     /// Preserve the original scroll event path used by base-layer circular scrolling and
     /// two-finger scrolling. Native-horizontal compatibility must not change this behavior.
     func scroll(deltaX: Int32, deltaY: Int32) {
-        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: deltaY, wheel2: deltaX, wheel3: 0) else {
+        guard let event = RemoteEventSource.scroll(x: deltaX, y: deltaY) else {
             return
         }
         event.post(tap: CGEventTapLocation.cghidEventTap)
@@ -227,16 +221,7 @@ class CursorController {
     /// A separate fluid event path used only by Layer 1's horizontal circular gesture. Layer 0
     /// deliberately stays on the original `scroll(deltaX:deltaY:)` path above.
     func scrollContinuousHorizontal(deltaX: Int32, phase: ContinuousScrollPhase) {
-        guard let event = CGEvent(
-            scrollWheelEvent2Source: nil,
-            units: .pixel,
-            wheelCount: 2,
-            wheel1: 0,
-            wheel2: deltaX,
-            wheel3: 0
-        ) else {
-            return
-        }
+        guard let event = RemoteEventSource.scroll(x: deltaX, y: 0) else { return }
         event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 0)
         event.setIntegerValueField(

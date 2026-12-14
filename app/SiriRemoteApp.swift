@@ -270,6 +270,37 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-voice-interruption-recovery") {
+            NSApp.setActivationPolicy(.accessory)
+            let hud = VoicePipelineHUDController(enabled: true)
+            voicePipelineHUD = hud
+            hud.beginListening()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                hud.showNativeDictationPhase(.idle, message: "")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    hud.beginListening()
+                    let resumed = hud.interruptionRecoveryIsActiveForTesting()
+                    hud.showNativeDictationPhase(.transcribing, message: "")
+                    let survivedNextStage = hud.interruptionRecoveryIsActiveForTesting()
+                    hud.hideImmediately()
+                    let passed = resumed && survivedNextStage
+                    print("VOICE_INTERRUPTION_RECOVERY_TEST \(passed ? "PASS" : "FAIL")")
+                    exit(passed ? 0 : 1)
+                }
+            }
+            return
+        }
+
+        if CommandLine.arguments.contains("--test-orb-refresh") {
+            NSApp.setActivationPolicy(.accessory)
+            let config = ConfigStore.loadConfig()
+            let hud = VoicePipelineHUDController(layers: config.settings.layers,
+                                                 icons: config.settings.icons, enabled: true)
+            voicePipelineHUD = hud
+            hud.previewRefreshAcrossScreens { exit(0) }
+            return
+        }
+
         // Isolated terminal-state visual QC. Keeping Copied/Error on screen long enough for a
         // pixel-level screenshot avoids relying on the production sub-second dwell, while still
         // rendering the exact same controller and presentation vocabulary. No remote, microphone,
@@ -301,6 +332,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--test-voice-pipeline-hud")
             || CommandLine.arguments.contains("--test-voice-pipeline-hud-long")
             || CommandLine.arguments.contains("--test-voice-pipeline-hud-interrupt")
+            || CommandLine.arguments.contains("--test-voice-pipeline-hud-interrupt-screens")
             || CommandLine.arguments.contains("--test-voice-pipeline-hud-interrupt-long") {
             NSApp.setActivationPolicy(.accessory)
             let config = ConfigStore.loadConfig()
@@ -311,7 +343,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             let interruptLong = CommandLine.arguments.contains(
                 "--test-voice-pipeline-hud-interrupt-long"
             )
-            let interrupt = interruptLong
+            let interruptScreens = CommandLine.arguments.contains(
+                "--test-voice-pipeline-hud-interrupt-screens"
+            )
+            let interrupt = interruptLong || interruptScreens
                 || CommandLine.arguments.contains("--test-voice-pipeline-hud-interrupt")
             if interrupt {
                 // Stress the compositor with transitions faster than their authored 220–280 ms
@@ -378,13 +413,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                     }
                 }
-                stressCycle(at: 0)
-                if interruptLong {
+                if interruptScreens {
+                    let screens = NSScreen.screens
+                    for (index, screen) in screens.enumerated() {
+                        let offset = Double(index) * 8.5
+                        DispatchQueue.main.asyncAfter(deadline: .now() + offset) {
+                            hud.pinToScreenForTesting(screen)
+                        }
+                        stressCycle(at: offset)
+                        stressCycle(at: offset + 4.25)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Double(screens.count) * 8.5) {
+                        exit(0)
+                    }
+                } else if interruptLong {
+                    stressCycle(at: 0)
                     for offset in stride(from: 4.25, through: 29.75, by: 4.25) {
                         stressCycle(at: offset)
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 34.0) { exit(0) }
                 } else {
+                    stressCycle(at: 0)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 4.7) { exit(0) }
                 }
                 return
@@ -1193,10 +1242,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             for (i, angle) in [0.0, 90.0, 180.0, 270.0, 0.0].enumerated() {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5 + Double(i) * 1.1) {
                     let r = 120.0, a = angle * .pi / 180
-                    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
-                            mouseCursorPosition: CGPoint(x: centre.x + r * cos(a),
-                                                         y: centre.y - r * sin(a)),
-                            mouseButton: .left)?.post(tap: .cghidEventTap)
+                    let target = CGPoint(x: centre.x + r * cos(a), y: centre.y - r * sin(a))
+                    RemoteEventSource.mouse(.mouseMoved, at: target)?.post(tap: .cghidEventTap)
                 }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { exit(0) }
@@ -1747,13 +1794,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         micFeeder.start()
         if config.settings.dictation.enabled { micFeeder.prepareVoiceCapture() }
 
-        // Start media key interceptor
-        mediaKeyInterceptor = MediaKeyInterceptor()
-        mediaKeyInterceptor?.onMediaKey = { [weak self] keyType in
-            guard let self = self else { return false }
-            return self.handleInterceptedMediaKey(keyType)
+        let media = MediaKeyInterceptor()
+        mediaKeyInterceptor = media
+        remoteInputHandler?.onRemotePress = { [weak self, weak media] button in
+            media?.filter.record(button) { self?.controller?.hasBinding(for: $0) ?? false }
         }
-        mediaKeyInterceptor?.start()
+        remoteInputHandler?.setPointerEnabled(
+            previousAccessibilityGranted == true && previousInputMonitoringGranted == true
+        )
+        if previousAccessibilityGranted == true { media.start() }
     }
 
     /// Raw touch snapshots cost an allocation and a main-thread publication per frame. Keep that
@@ -2038,52 +2087,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         RCDControl.restore()
     }
     
-    // MARK: - Media Key Handling
-
-    /// Convert mach_absolute_time() delta to seconds (machine ticks vary; use timebase).
-    private static let machTimebase: (numer: UInt32, denom: UInt32) = {
-        var info = mach_timebase_info_data_t(numer: 0, denom: 0)
-        guard mach_timebase_info(&info) == 0 else { return (1, 1) }
-        return (info.numer, info.denom)
-    }()
-
-    private static func machDeltaToSeconds(from start: UInt64) -> Double {
-        guard start > 0 else { return .infinity }
-        let now = mach_absolute_time()
-        let delta = now >= start ? (now - start) : 0
-        let nanos = delta * UInt64(Self.machTimebase.numer) / UInt64(Self.machTimebase.denom)
-        return Double(nanos) / 1_000_000_000.0
-    }
-    
-
-    private func handleInterceptedMediaKey(_ keyType: MediaKeyInterceptor.MediaKeyType) -> Bool {
-        let buttonName: String
-        switch keyType {
-        case .playPause:  buttonName = "playPause"
-        case .next:       buttonName = "nextTrack"
-        case .previous:   buttonName = "prevTrack"
-        case .volumeUp:   buttonName = "volumeUp"
-        case .volumeDown: buttonName = "volumeDown"
-        case .mute:       buttonName = "mute"
-        }
-
-        // Consume a media key ONLY when it's the remote's own AND the config binds it — the HID
-        // path already ran the bound action, so we suppress this duplicate. Unbound remote media
-        // keys (e.g. volume, which is left native) pass through so the system does its native thing
-        // (change volume, play/pause). Keyboard/other-device media keys (fromRemote=false) also
-        // pass through. (true = consume, false = pass through.)
-        let fromRemote = RemoteInputHandler.lastProcessedButton == buttonName
-            && Self.machDeltaToSeconds(from: RemoteInputHandler.lastProcessedTime) < 0.3
-        // Bound if ANY variant is mapped — tap, double, or a hold stage. A hold-only binding still
-        // means the HID path owns this button, so the native media key must be suppressed too
-        // (otherwise every press double-fires: native media key + our hold action on long-press).
-        let base = "button.\(buttonName)"
-        let bound = [base, base + ".double", base + ".triple",
-                     base + ".hold", base + ".hold2", base + ".hold3"]
-            .contains { controller?.hasBinding(for: $0) ?? false }
-        return fromRemote && bound
-    }
-    
     // MARK: - Permissions
 
     private func startPermissionHealthMonitoring() {
@@ -2117,18 +2120,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let current = SystemReadiness.snapshot()
         menuBarManager?.updatePermissionStatus(ready: current.corePermissionsGranted)
 
-        if previousInputMonitoringGranted == false, current.inputMonitoringGranted {
-            // A manager opened while Input Monitoring was denied stays unusable. Recreate it as
-            // soon as the user returns from System Settings — no app restart required.
+        remoteInputHandler?.setPointerEnabled(current.corePermissionsGranted)
+        if previousInputMonitoringGranted != current.inputMonitoringGranted {
+            // Do not leave existing button callbacks or a held drag alive across revocation.
             remoteDetector?.stopDetection()
-            remoteDetector?.startDetection()
-            rmDebug("🔐 Input Monitoring granted — HID detection reattached")
+            if current.inputMonitoringGranted {
+                remoteDetector?.startDetection()
+                rmDebug("🔐 Input Monitoring granted — HID detection reattached")
+            }
         }
-        if previousAccessibilityGranted == false, current.accessibilityGranted {
-            // CGEvent taps created before Accessibility was granted are nil. Rebuild only this tap.
+        if previousAccessibilityGranted != current.accessibilityGranted {
             mediaKeyInterceptor?.stop()
-            mediaKeyInterceptor?.start()
-            rmDebug("🔐 Accessibility granted — media event tap reattached")
+            if current.accessibilityGranted {
+                mediaKeyInterceptor?.start()
+                rmDebug("🔐 Accessibility granted — media event tap reattached")
+            }
         }
 
         previousAccessibilityGranted = current.accessibilityGranted

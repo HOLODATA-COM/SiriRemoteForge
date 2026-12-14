@@ -6,7 +6,10 @@ var messages = [String]()
 func rmDebug(_ message: String) { messages.append(message) }
 func L(_ key: String) -> String { key }
 final class MenuBarManager {}
-enum Brightness { static func restoreIfDimmed() {} }
+enum Brightness {
+    static let syntheticEventMarker: Int64 = 0x53524D42
+    static func restoreIfDimmed() {}
+}
 enum Keys {
     static func synthesize(_ combo: String) { preconditionFailure("unexpected desktop input") }
     static func holdBegin(_ combo: String) -> KeyMap.Combo? { preconditionFailure("unexpected held key") }
@@ -26,6 +29,8 @@ func waitForInventory(_ ready: () -> Bool) {
     let deadline = Date(timeIntervalSinceNow: 2)
     while !ready() && Date() < deadline { drain(0.01) }
 }
+
+checkPointerCoexistence()
 
 let menu = MenuBarManager()
 let cursor = CursorController()
@@ -185,5 +190,69 @@ setSelectPressed(peerButtons, false)
 drain(0.3)
 check(!cursor.isClickActive && selectEdges == [true, false] && cursor.clicks == 2,
       "the peer releases Select once, without a duplicate click or stuck drag")
+// A normal Select release intentionally leaves a drag active. Its owner can then
+// disappear without another Select edge, while a sibling digitizer stays connected.
+setInterfacePresent(buttons, true)
+drain(0.85)
+setSelectPressed(buttons, true)
+drain(0.6)
+setSelectPressed(buttons, false)
+drain(0.15)
+check(cursor.isDragging && cursor.downs == 1 && cursor.ups == 0,
+      "sticky drag survives a normal Select release")
+setInterfacePresent(peerButtons, false)
+drain()
+check(cursor.isDragging && cursor.ups == 0, "disconnecting an unrelated peer keeps the drag")
+setInterfacePresent(buttons, false)
+drain()
+check(!cursor.isDragging && cursor.ups == 1 && connections.last == true,
+      "losing the drag owner after Select-up releases the mouse with the digitizer still connected")
+setInterfacePresent(buttons, true)
+drain(0.85)
+setSelectPressed(buttons, true)
+handler.setPointerEnabled(false)
+handler.setPointerEnabled(true)
+drain(0.6)
+setSelectPressed(buttons, false)
+check(!cursor.isClickActive && !cursor.isDragging && cursor.clicks == 2 && cursor.downs == 1,
+      "a permission change disarms the pending hold without replaying a click")
+handler.setPointerEnabled(false)
+setSelectPressed(buttons, true)
+drain(0.6)
+handler.setPointerEnabled(true)
+setSelectPressed(buttons, false)
+check(cursor.clicks == 2 && cursor.downs == 1,
+      "a press begun without access cannot click or drag on regrant")
+setSelectPressed(buttons, true)
+drain(0.6)
+setSelectPressed(buttons, false)
+handler.setPointerEnabled(false)
+handler.setPointerEnabled(true)
+check(!cursor.isDragging && cursor.downs == 2 && cursor.ups == 2,
+      "losing access clears a carried drag exactly once")
+setSelectPressed(buttons, true)
+setSelectPressed(buttons, false)
+drain(0.15)
+check(cursor.clicks == 3 && !cursor.isClickActive, "fresh clicks resume after regrant")
+// A peer can join within the handshake suppression window. Its release is
+// still responsible for ending a press that was already active on the first device.
+setSelectPressed(buttons, true)
+setInterfacePresent(peerButtons, true)
+drain()
+setSelectPressed(peerButtons, true)
+setSelectPressed(buttons, false)
+setSelectPressed(peerButtons, false)
+drain(0.6)
+check(!cursor.isClickActive && !cursor.isDragging && cursor.clicks == 4 && cursor.downs == 2,
+      "a newly connected peer can finish an existing press during its handshake window")
+setSelectPressed(buttons, true)
+drain(0.6)
+setSelectPressed(buttons, false)
+setSelectPressed(buttons, true)
+setSelectPressed(buttons, false)
+drain(0.15)
+check(cursor.downs == 3 && cursor.ups == 3 && !cursor.isDragging && cursor.clicks == 4,
+      "a deliberate drop produces one mouse-up without another click")
 detector.stopDetection()
+check(cursor.ups == 3, "reset cannot double-release the mouse")
 touchHandler.stop()

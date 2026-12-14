@@ -685,6 +685,9 @@ final class VoicePipelineHUDController: NSObject, NSWindowDelegate {
     private var currentStage: VoicePipelineVisualStage?
     private var currentModePreview: Config.DictationMode?
     private var shortCaptureExitInFlight = false
+    private var windowExitInFlight = false
+    private var backdropShown = false
+    private var previewScreen: NSScreen?
     private var appearanceGeneration = 0
     private var moveGeneration = 0
     private var presentationDisplayID: CGDirectDisplayID?
@@ -817,6 +820,37 @@ final class VoicePipelineHUDController: NSObject, NSWindowDelegate {
             // An on-screen mode symbol is already made from these particles, so setState above
             // morphs it directly back into the listening sphere. A fresh entrance is only for a
             // genuinely hidden panel.
+        }
+    }
+
+    /// Explicit offline visual QC only: exercise real display migration without recording,
+    /// inserting text, changing saved position, or altering monitor refresh settings.
+    func previewRefreshAcrossScreens(completion: @escaping () -> Void) {
+        beginListening()
+        stopCursorScreenTracking()
+        let screens = NSScreen.screens
+        let duration = Double(screens.count) * 5
+        cursorFollowSuppressedUntil = CACurrentMediaTime() + duration + 2
+        for (index, screen) in screens.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(index) * 5) { [weak self] in
+                guard let self else { return }
+                self.isMovingProgrammatically = true
+                self.panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - self.windowSize.width / 2,
+                                                  y: screen.visibleFrame.midY - self.windowSize.height / 2))
+                self.isMovingProgrammatically = false
+            }
+        }
+        let started = CACurrentMediaTime()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { [weak self] _ in
+            let age = CACurrentMediaTime() - started
+            self?.updateVoiceMeter(.init(level: Float(0.14 + 0.62 * max(0, sin(age * 5.4))),
+                                         pitchHz: Float(170 * pow(2, 5 * sin(age * 0.9) / 12)),
+                                         pitchConfidence: 0.94, brightness: 0.45))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+            timer.invalidate()
+            self?.hide(animated: false)
+            completion()
         }
     }
 
@@ -964,6 +998,18 @@ final class VoicePipelineHUDController: NSObject, NSWindowDelegate {
         visible && panel.isVisible && orbView.isRenderingModeSymbolForTesting()
     }
 
+    func interruptionRecoveryIsActiveForTesting() -> Bool {
+        visible && panel.isVisible && !windowExitInFlight
+            && orbView.layer?.animation(forKey: "orbInterruptionScaleRecovery") != nil
+            && panel.contentView?.layer?.animation(forKey: "orbWindowOpacity") != nil
+    }
+
+    func pinToScreenForTesting(_ screen: NSScreen) {
+        previewScreen = screen
+        stopCursorScreenTracking()
+        moveToDefaultPosition(on: screen)
+    }
+
     func writeSnapshotForTesting(to url: URL) -> Bool {
         guard let view = panel.contentView,
               let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
@@ -1010,21 +1056,22 @@ final class VoicePipelineHUDController: NSObject, NSWindowDelegate {
         if !visible {
             visible = true
             panel.alphaValue = 1
+            setWindowOpacity(1, duration: 0)
         }
-        panel.orderFrontRegardless()
+        if !panel.isVisible { panel.orderFrontRegardless() }
         startCursorScreenTracking()
         orbView.startAnimating()
-        cancelWindowAlphaAnimation()
         let backdropDuration: TimeInterval = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             ? 0 : (wasVisible ? 0.14 : 0.22)
         setBackdropVisible(true, duration: backdropDuration)
-        guard entrance, !wasVisible,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        // An interrupted exit already installed a recovery from the presentation transform.
+        // Resetting that layer here used to remove the recovery in the very same call stack.
+        if !wasVisible {
             layerIdentity()
-            return
+            if entrance && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                orbView.prepareEntrance()
+            }
         }
-        orbView.prepareEntrance()
-        layerIdentity()
     }
 
     private func hide(animated: Bool) {
@@ -1041,6 +1088,7 @@ final class VoicePipelineHUDController: NSObject, NSWindowDelegate {
         orbView.cancelReverseEntranceExit()
         orbView.finishAudio()
         guard animated else {
+            windowExitInFlight = false
             visible = false
             stopCursorScreenTracking()
             orbView.stopAnimating()
@@ -1050,6 +1098,7 @@ final class VoicePipelineHUDController: NSObject, NSWindowDelegate {
             layerIdentity()
             return
         }
+        windowExitInFlight = true
         if let layer = orbView.layer,
            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let scale = CABasicAnimation(keyPath: "transform.scale")
@@ -1059,27 +1108,32 @@ final class VoicePipelineHUDController: NSObject, NSWindowDelegate {
             scale.timingFunction = CAMediaTimingFunction(controlPoints: 0.50, 0.02, 0.78, 0.20)
             layer.add(scale, forKey: "orbExitScale")
         }
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.10 : 0.16
-            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            self.panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
+        let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.10 : 0.16
+        // Keep the actual window opaque while the compositor fades its content layer. Animating
+        // NSWindow.alphaValue repeatedly crosses the WindowServer boundary and can suspend the
+        // view display link midway through an exit that is about to be interrupted.
+        setWindowOpacity(0, duration: duration)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             guard let self, self.appearanceGeneration == generation else { return }
+            self.windowExitInFlight = false
             self.visible = false
             self.stopCursorScreenTracking()
             self.orbView.stopAnimating()
             self.panel.orderOut(nil)
             self.setBackdropVisible(false, duration: 0)
             self.layerIdentity()
-        })
+        }
     }
 
     private func cancelInFlightExit() {
         appearanceGeneration += 1
         shortCaptureExitInFlight = false
         orbView.cancelReverseEntranceExit()
-        cancelWindowAlphaAnimation()
-        restoreLayerAfterInterruption()
+        if windowExitInFlight {
+            windowExitInFlight = false
+            cancelWindowAlphaAnimation()
+            restoreLayerAfterInterruption()
+        }
     }
 
     private func activeLayerTint() -> NSColor {
@@ -1087,15 +1141,30 @@ final class VoicePipelineHUDController: NSObject, NSWindowDelegate {
     }
 
     private func cancelWindowAlphaAnimation() {
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0
-            context.allowsImplicitAnimation = false
-            panel.animator().alphaValue = 1
-        }
-        panel.alphaValue = 1
+        if panel.alphaValue != 1 { panel.alphaValue = 1 }
+        setWindowOpacity(1, duration: 0.12)
+    }
+
+    private func setWindowOpacity(_ target: Float, duration: TimeInterval) {
+        guard let layer = panel.contentView?.layer else { return }
+        let current = layer.presentation()?.opacity ?? layer.opacity
+        layer.removeAnimation(forKey: "orbWindowOpacity")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.opacity = target
+        CATransaction.commit()
+        guard duration > 0, abs(current - target) > 0.001 else { return }
+        let animation = CABasicAnimation(keyPath: "opacity")
+        animation.fromValue = current
+        animation.toValue = target
+        animation.duration = duration
+        animation.timingFunction = CAMediaTimingFunction(name: target == 0 ? .easeIn : .easeOut)
+        layer.add(animation, forKey: "orbWindowOpacity")
     }
 
     private func setBackdropVisible(_ shown: Bool, duration: TimeInterval) {
+        guard shown != backdropShown || duration == 0 else { return }
+        backdropShown = shown
         guard let layer = backdropView.layer else {
             backdropView.alphaValue = shown ? 1 : 0
             return
@@ -1174,7 +1243,7 @@ final class VoicePipelineHUDController: NSObject, NSWindowDelegate {
 
     private func restorePositionForPresentation() {
         guard !NSScreen.screens.isEmpty else { return }
-        let screen = screenContainingMouse() ?? NSScreen.main ?? NSScreen.screens[0]
+        let screen = previewScreen ?? screenContainingMouse() ?? NSScreen.main ?? NSScreen.screens[0]
         moveToDefaultPosition(on: screen)
     }
 
@@ -1230,6 +1299,7 @@ final class VoicePipelineHUDController: NSObject, NSWindowDelegate {
     }
 
     private func startCursorScreenTracking() {
+        guard previewScreen == nil else { return }
         guard cursorScreenTimer == nil else {
             followCursorScreen(force: false)
             return
@@ -1282,6 +1352,7 @@ final class VoicePipelineHUDController: NSObject, NSWindowDelegate {
     }
 
     private func setFrameOrigin(_ point: NSPoint) {
+        guard point != panel.frame.origin else { return }
         isMovingProgrammatically = true
         panel.setFrameOrigin(point)
         DispatchQueue.main.async { [weak self] in self?.isMovingProgrammatically = false }
