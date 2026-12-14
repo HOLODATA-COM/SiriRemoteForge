@@ -12,30 +12,31 @@
 
         <!-- hypervibe:beta:start -->
     <item>
-        <title>HyperVibe 0.2.0-beta.12</title>
-        <link>https://github.com/HOLODATA-COM/SiriRemoteForge/releases/tag/v0.2.0-beta.12</link>
-        <pubDate>Mon, 14 Dec 2026 23:31:37 +1100</pubDate>
-        <sparkle:version>2002012</sparkle:version>
-        <sparkle:shortVersionString>0.2.0-beta.12</sparkle:shortVersionString>
+        <title>HyperVibe 0.2.0-beta.13</title>
+        <link>https://github.com/HOLODATA-COM/SiriRemoteForge/releases/tag/v0.2.0-beta.13</link>
+        <pubDate>Tue, 15 Dec 2026 00:30:01 +1100</pubDate>
+        <sparkle:version>2002013</sparkle:version>
+        <sparkle:shortVersionString>0.2.0-beta.13</sparkle:shortVersionString>
             <sparkle:channel>beta</sparkle:channel>
         <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
         <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
         <description sparkle:format="markdown"><![CDATA[
-# HyperVibe 0.2.0-beta.12
+# HyperVibe 0.2.0-beta.13
 
-- Fixes clickpad input stopping when Siri Remote buttons are active.
-- Prevents an interrupted centre click from starting a drag when the button interface disconnects.
+- Keeps mouse and trackpad clicks responsive during remote scrolling, dragging and repeated key presses.
+- Releases a held drag if the remote disconnects and cancels pending clicks when permissions change.
+- Matches the voice orb to the active display’s refresh rate and smooths transitions when you restart dictation.
 
         ]]></description>
-        <enclosure url="https://github.com/HOLODATA-COM/SiriRemoteForge/releases/download/v0.2.0-beta.12/HyperVibe-0.2.0-beta.12-macOS-arm64.zip"
-                   length="4386905"
+        <enclosure url="https://github.com/HOLODATA-COM/SiriRemoteForge/releases/download/v0.2.0-beta.13/HyperVibe-0.2.0-beta.13-macOS-arm64.zip"
+                   length="4406089"
                    type="application/octet-stream"
-                   sparkle:edSignature="23Ke1ipRDfBetyZR6poejSZ5sqwAUd1U7Voc41qfuMP6qo1zv8llExtn394oV1izY6ayklm3b6EJD+N4D7EpDg==" />
+                   sparkle:edSignature="pVFklWFTh1C0vOBG7O5ZCmmozCIXy2crcv1M8k+gBe8Nl5dlafx0gEWxMBGoheAa48XrVHECtlIfTTALV8EKDA==" />
     </item>
         <!-- hypervibe:beta:end -->
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: kT8xkC2rw/kfFRbBZT3ZJBRb9n0lviJ9s0KqbKVXmRTamXL55j88fKXBqo+gWLENd+uXF9wqbdIvQJYnH0DGCg==
-length: 1742
+edSignature: 14zgNl/y/iUYDTDcvcJJDz9uja1vsrRfiEXBNfkWa1cmdDVLl8AiqCAn4Das0Mu3J6LoLnEs1pqUq9LyxKr5CA==
+length: 1895
 -->
