@@ -99,6 +99,74 @@ final class ConfigEditingTests: XCTestCase {
         XCTAssertEqual(reloaded, c)
     }
 
+    func testAddingAppCreatesVisibleProfileAndReopensItWithoutLosingShortcuts() throws {
+        let id = "com.apple.Notes"
+        let original = try base()
+        let edit = try XCTUnwrap(original.addingAppProfile(bundleID: " \(id) "))
+        let saved = try ConfigLoader.load(ConfigWriter.serialize(edit.config))
+        XCTAssertEqual(saved.appProfiles[id], edit.mode)
+        XCTAssertEqual(saved.modes[edit.mode]?.inherits, original.defaultModeName)
+        XCTAssertEqual(Set(saved.appProfileModeNames).subtracting(original.appProfileModeNames), [edit.mode])
+        let custom = saved.setBinding("ring.up", to: .keystroke(keys: "cmd+n"), inMode: edit.mode)
+        let again = try XCTUnwrap(custom.addingAppProfile(bundleID: id))
+        XCTAssertEqual(again.config, custom)
+        XCTAssertEqual(again.mode, edit.mode)
+        assertReloads(again.config)
+    }
+
+    func testReaddingAppLinkedToEffectiveDefaultRepairsOnlyThatApp() throws {
+        let original = try base()
+            .setAppProfile(bundleID: "default", mode: "music")
+            .setAppProfile(bundleID: "com.apple.Notes", mode: "music")
+        let edit = try XCTUnwrap(original.addingAppProfile(bundleID: "com.apple.Notes"))
+        XCTAssertNotEqual(edit.mode, "music")
+        XCTAssertEqual(edit.config.modes[edit.mode]?.inherits, "music")
+        XCTAssertEqual(edit.config.defaultModeName, "music")
+        XCTAssertEqual(edit.config.appProfiles["com.apple.Music"], "music")
+        assertReloads(edit.config)
+    }
+
+    func testExplicitSharingAndSplittingPreserveExistingBindings() throws {
+        let original = try base().addMode("web", inherits: "global")
+            .setBinding("ring.up", to: .keystroke(keys: "up"), inMode: "web")
+            .setAppProfile(bundleID: "com.apple.Safari", mode: "web")
+        let id = "com.google.Chrome"
+        let shared = try XCTUnwrap(original.addingAppProfile(bundleID: id, sharing: "web"))
+        XCTAssertEqual(shared.config.appsByMode["web"], ["com.apple.Safari", id])
+        XCTAssertEqual(shared.config.modes, original.modes)
+        let split = try XCTUnwrap(shared.config.addingAppProfile(bundleID: id))
+        XCTAssertNotEqual(split.mode, "web")
+        XCTAssertEqual(split.config.modes[split.mode], original.modes["web"])
+        XCTAssertEqual(split.config.appProfiles["com.apple.Safari"], "web")
+        let changed = split.config.setBinding("ring.up", to: nil, inMode: split.mode)
+        XCTAssertEqual(changed.modes["web"], original.modes["web"])
+        assertReloads(changed)
+    }
+
+    func testAddingAppDoesNotTakeOverLayerOrExistingMode() throws {
+        let original = try base()
+            .addLayer(id: "app.com.apple.Notes", inherits: "global")
+            .addMode("app.com.apple.Notes-2", inherits: "global")
+            .setBinding("button.tv", to: .layer("app.com.apple.Notes-3"), inMode: "global")
+        let edit = try XCTUnwrap(original.addingAppProfile(bundleID: "com.apple.Notes"))
+        XCTAssertEqual(edit.mode, "app.com.apple.Notes-4")
+        XCTAssertTrue(edit.config.appProfileModeNames.contains(edit.mode))
+        XCTAssertFalse(edit.config.appProfileModeNames.contains("app.com.apple.Notes"))
+        XCTAssertEqual(edit.config.settings.layers, original.settings.layers)
+        XCTAssertEqual(edit.config.modes.filter { $0.key != edit.mode }, original.modes)
+        XCTAssertNil(original.addingAppProfile(bundleID: "x", sharing: "app.com.apple.Notes"))
+        XCTAssertNil(original.addingAppProfile(bundleID: "x", sharing: "missing"))
+        assertReloads(edit.config)
+    }
+
+    func testInvalidAppCannotOverwriteDefaultOrCreateInvisibleEntry() throws {
+        let original = try base()
+        for invalid in ["", " \n", " default ", "DEFAULT", "Notes App", "a\nb"] {
+            XCTAssertNil(original.addingAppProfile(bundleID: invalid))
+            XCTAssertNil(original.addingAppProfile(bundleID: invalid, sharing: "music"))
+        }
+    }
+
     func testSetAppProfileAddAndRemove() throws {
         var c = try base().setAppProfile(bundleID: "com.google.Chrome", mode: "global")
         XCTAssertEqual(c.appProfiles["com.google.Chrome"], "global")

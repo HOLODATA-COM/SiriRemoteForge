@@ -558,6 +558,62 @@ public extension Config {
         return copy
     }
 
+    /// Modes used as layers are edited through the layer picker, never as app profiles.
+    /// Keep legacy layer actions after the ordered cycle, as in the Layout editor.
+    var layerModeNames: [String] {
+        let ordered = settings.layers.map(\.id).filter { $0 != "BASE" }
+        var legacy = Set<String>()
+        for mode in modes.values {
+            for case let .layer(name) in mode.bindings.values where name != "BASE" {
+                legacy.insert(name)
+            }
+        }
+        return ordered + legacy.subtracting(ordered).sorted()
+    }
+
+    var appProfileModeNames: [String] {
+        let layers = Set(layerModeNames)
+        return modes.keys.filter { $0 == defaultModeName || !layers.contains($0) }.sorted()
+    }
+
+    /// Return both the edit and the profile to select. Merely mapping a new app to the
+    /// default would leave it invisible in Layout and send its edits to every other app.
+    func addingAppProfile(bundleID: String, sharing shared: String? = nil) -> (config: Config, mode: String)? {
+        let id = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, id.lowercased() != "default",
+              id.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil
+        else { return nil }
+        if let shared = shared {
+            guard appProfileModeNames.contains(shared) else { return nil }
+            return (setAppProfile(bundleID: id, mode: shared), shared)
+        }
+
+        let layers = layerModeNames
+        var profile = Mode(inherits: defaultModeName, bindings: [:])
+        if let current = appProfiles[id], current != defaultModeName, let existing = modes[current] {
+            // Reopen a dedicated profile without rewriting the file. Split a shared profile
+            // by value so its bindings, delays and labels survive without linking future edits.
+            if current != settings.defaultMode, !layers.contains(current),
+               !appProfiles.contains(where: { $0.key != id && $0.value == current }),
+               !modes.values.contains(where: { $0.inherits == current }) {
+                return (self, current)
+            }
+            profile = existing
+        }
+
+        let reserved = Set((Array(modes.keys) + layers).map { $0.lowercased() })
+        let base = "app.\(id)"
+        var name = base
+        var suffix = 2
+        while reserved.contains(name.lowercased()) {
+            name = "\(base)-\(suffix)"
+            suffix += 1
+        }
+        var copy = setAppProfile(bundleID: id, mode: name)
+        copy.modes[name] = profile
+        return (copy, name)
+    }
+
     /// Map a bundle id to a mode (nil removes the mapping).
     func setAppProfile(bundleID: String, mode: String?) -> Config {
         var copy = self
@@ -594,7 +650,7 @@ public extension Config {
         for (bundleID, mode) in appProfiles where bundleID != "default" {
             out[mode, default: []].append(bundleID)
         }
-        return out
+        return out.mapValues { $0.sorted() }
     }
 
     /// Resolve `key` starting at `modeName`, walking the `inherits` chain (same order as
