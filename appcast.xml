@@ -12,31 +12,30 @@
 
         <!-- hypervibe:beta:start -->
     <item>
-        <title>HyperVibe 0.2.0-beta.13</title>
-        <link>https://github.com/HOLODATA-COM/SiriRemoteForge/releases/tag/v0.2.0-beta.13</link>
-        <pubDate>Tue, 15 Dec 2026 00:30:01 +1100</pubDate>
-        <sparkle:version>2002013</sparkle:version>
-        <sparkle:shortVersionString>0.2.0-beta.13</sparkle:shortVersionString>
+        <title>HyperVibe 0.2.0-beta.14</title>
+        <link>https://github.com/HOLODATA-COM/SiriRemoteForge/releases/tag/v0.2.0-beta.14</link>
+        <pubDate>Tue, 15 Dec 2026 11:18:26 +1100</pubDate>
+        <sparkle:version>2002014</sparkle:version>
+        <sparkle:shortVersionString>0.2.0-beta.14</sparkle:shortVersionString>
             <sparkle:channel>beta</sparkle:channel>
         <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
         <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
         <description sparkle:format="markdown"><![CDATA[
-# HyperVibe 0.2.0-beta.13
+# HyperVibe 0.2.0-beta.14
 
-- Keeps mouse and trackpad clicks responsive during remote scrolling, dragging and repeated key presses.
-- Releases a held drag if the remote disconnects and cancels pending clicks when permissions change.
-- Matches the voice orb to the active display’s refresh rate and smooths transitions when you restart dictation.
+- Adding an app in Layout now opens its own shortcut profile. Unchanged buttons still follow Global.
+- If an app previously stayed under Global, add it once more to give it its own profile. Adding it again opens your saved shortcuts.
 
         ]]></description>
-        <enclosure url="https://github.com/HOLODATA-COM/SiriRemoteForge/releases/download/v0.2.0-beta.13/HyperVibe-0.2.0-beta.13-macOS-arm64.zip"
-                   length="4406089"
+        <enclosure url="https://github.com/HOLODATA-COM/SiriRemoteForge/releases/download/v0.2.0-beta.14/HyperVibe-0.2.0-beta.14-macOS-arm64.zip"
+                   length="4417639"
                    type="application/octet-stream"
-                   sparkle:edSignature="pVFklWFTh1C0vOBG7O5ZCmmozCIXy2crcv1M8k+gBe8Nl5dlafx0gEWxMBGoheAa48XrVHECtlIfTTALV8EKDA==" />
+                   sparkle:edSignature="YWW5ZvoiW+DLArkyJu5XK4vyYd+IcbqP8vFPaG7NUg8Dkd0HfBDOsLBg5b6velNANqXMcFsN/m0dc7oB35RGCw==" />
     </item>
         <!-- hypervibe:beta:end -->
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 14zgNl/y/iUYDTDcvcJJDz9uja1vsrRfiEXBNfkWa1cmdDVLl8AiqCAn4Das0Mu3J6LoLnEs1pqUq9LyxKr5CA==
-length: 1895
+edSignature: IlfZPZUTYDUwbgCZTGAJpB0knqHQV3Hg5LFgmzrMwWQY9od7EguNTm+RzTt79XAFDyXDOZFlSrYg8TVn6liBBw==
+length: 1808
 -->
