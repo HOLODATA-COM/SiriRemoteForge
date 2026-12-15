@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
 struct LayoutView: View {
     let config: Config
     /// Persist an edited config (writes config.jsonc → hot-reloads). Nil = read-only (snapshots).
-    var onSave: ((Config) -> Void)? = nil
+    var onSave: ((Config) -> Bool)? = nil
 
     @State private var selectedMode: String?
     @State private var highlightedKey: String?
@@ -26,14 +26,16 @@ struct LayoutView: View {
     /// Editing scope: nil = base bindings; else a layer name — rows edit `"<layer>.<key>"` in the
     /// current mode, i.e. "what this layer does in this app" (per-app layers).
     @State private var editLayer: String? = nil
-    // "Add app / layer" popover state.
+    // Keep the app and layer drafts separate while switching tabs in the sheet.
     @State private var showAdd = false
     @State private var addIsLayer = false
     @State private var addName = ""
     @State private var addLayerTitle = ""
     @State private var addLayerColor = ""
     @State private var addLayerIcon = ""
-    @State private var addTargetMode = "global"
+    @State private var addBundleID = ""
+    @State private var addTargetMode: String?
+    @State private var appPickerError = false
 
     // The mode currently being viewed (falls back to the default if the selection is gone
     // after a hot-reload).
@@ -47,21 +49,10 @@ struct LayoutView: View {
         editLayer.map { "\($0).\(base)" } ?? base
     }
 
-    /// The authored cycle supplies both membership and order. Keep manually-targeted `.layer`
-    /// actions visible too for backwards compatibility, appending only ids not already listed.
-    private var layerNames: [String] {
-        var result: [String] = []
-        var seen = Set<String>()
-        for layer in config.settings.layers where layer.id != "BASE" {
-            if seen.insert(layer.id).inserted { result.append(layer.id) }
-        }
-        var legacy: [String] = []
-        for (_, m) in config.modes {
-            for (_, action) in m.bindings {
-                if case let .layer(name) = action, seen.insert(name).inserted { legacy.append(name) }
-            }
-        }
-        return result + legacy.sorted()
+    private var layerNames: [String] { config.layerModeNames }
+
+    private var modeTitle: String {
+        chipTitle(mode, apps: config.appsByMode, isDefault: mode == config.defaultModeName)
     }
 
     private func layerTitle(_ id: String) -> String {
@@ -79,7 +70,7 @@ struct LayoutView: View {
     /// ImageRenderer snapshots (a ScrollView measures as empty when rendered headless).
     var scrolls: Bool = true
 
-    init(config: Config, onSave: ((Config) -> Void)? = nil, scrolls: Bool = true, initialSelected: String? = nil) {
+    init(config: Config, onSave: ((Config) -> Bool)? = nil, scrolls: Bool = true, initialSelected: String? = nil) {
         self.config = config
         self.onSave = onSave
         self.scrolls = scrolls
@@ -134,8 +125,8 @@ struct LayoutView: View {
                 }
                 .labelsHidden().fixedSize()
                 Text(editLayer == nil
-                     ? L("for %@", mode == config.defaultModeName ? L("Global") : mode)
-                     : L("→ what %@ does in %@", layerTitle(editLayer!), mode == config.defaultModeName ? L("Global") : mode))
+                     ? L("for %@", modeTitle)
+                     : L("→ what %@ does in %@", layerTitle(editLayer!), modeTitle))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer()
             }
@@ -165,24 +156,38 @@ struct LayoutView: View {
     private var hub: some View {
         let apps = config.appsByMode
         let def = config.defaultModeName
-        let layers = Set(layerNames)   // layer modes are edited via the layer selector, not as apps
-        let modes = config.modes.keys.filter { !layers.contains($0) }.sorted { a, b in
-            if a == def { return true }
-            if b == def { return false }
+        let modes = config.appProfileModeNames.sorted { a, b in
+            if a == def || b == def { return a == def && b != def }
             return chipTitle(a, apps: apps, isDefault: false) < chipTitle(b, apps: apps, isDefault: false)
         }
-        return HStack(spacing: 8) {
-            Text(L("APP"))
-                .font(.system(size: 11, weight: .heavy)).tracking(1)
-                .foregroundStyle(.secondary)
+        let chips = HStack(spacing: 8) {
             ForEach(modes, id: \.self) { m in
                 chip(mode: m,
                      title: chipTitle(m, apps: apps, isDefault: m == def),
                      icon: chipIcon(m, apps: apps, isDefault: m == def),
                      count: config.modes[m]?.bindings.count ?? 0)
+                    .help(apps[m]?.joined(separator: "\n") ?? m)
+                    .id(m)
+            }
+        }.fixedSize()
+        return HStack(spacing: 8) {
+            Text(L("APP"))
+                .font(.system(size: 11, weight: .heavy)).tracking(1)
+                .foregroundStyle(.secondary)
+            if scrolls {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        chips.padding(.vertical, 6)
+                    }
+                    .onChange(of: mode) { proxy.scrollTo($0) }
+                    .onChange(of: showAdd) { open in
+                        if !open { proxy.scrollTo(mode) }
+                    }
+                }
+            } else {
+                chips
             }
             addChip
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 26).padding(.top, 14).padding(.bottom, 6)
     }
@@ -218,7 +223,8 @@ struct LayoutView: View {
     private var addChip: some View {
         Button {
             addName = ""; addLayerTitle = ""; addLayerColor = ""; addLayerIcon = ""
-            addIsLayer = false; addTargetMode = config.defaultModeName; showAdd = true
+            addBundleID = ""; addTargetMode = nil; appPickerError = false
+            addIsLayer = false; showAdd = true
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "plus")
@@ -235,10 +241,10 @@ struct LayoutView: View {
         }
         .buttonStyle(.plain)
         .disabled(onSave == nil)
-        .popover(isPresented: $showAdd, arrowEdge: .bottom) { addPopover }
+        .sheet(isPresented: $showAdd) { addSheet }
     }
 
-    private var addPopover: some View {
+    private var addSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("", selection: $addIsLayer) {
                 Text(L("App profile")).tag(false)
@@ -256,30 +262,53 @@ struct LayoutView: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 HStack(spacing: 6) {
-                    TextField(L("App bundle id (e.g. com.apple.Notes)"), text: $addName)
-                        .textFieldStyle(.roundedBorder)
-                    Button { chooseApp() } label: { Image(systemName: "folder") }
+                    TextField(L("App bundle id (e.g. com.apple.Notes)"), text: Binding(
+                        get: { addBundleID },
+                        set: { addBundleID = $0; appPickerError = false }
+                    )).textFieldStyle(.roundedBorder)
+                    Button(L("Choose app…")) { chooseApp() }
                         .help(L("Choose an app — its bundle id is filled in automatically"))
                 }
-                HStack(spacing: 6) {
-                    Text(L("uses mode")).font(.system(size: 11)).foregroundStyle(.secondary)
-                    Picker("", selection: $addTargetMode) {
-                        ForEach(sortedModeNames, id: \.self) { Text($0).tag($0) }
-                    }.labelsHidden().frame(width: 130)
+                if appPickerError {
+                    Text(L("This app has no bundle identifier. Choose another app."))
+                        .font(.caption).foregroundStyle(.red)
                 }
+                Picker(L("Shortcuts"), selection: $addTargetMode) {
+                    Text(L("Independent profile")).tag(String?.none)
+                    Divider()
+                    ForEach(config.appProfileModeNames, id: \.self) { m in
+                        let name = chipTitle(m, apps: config.appsByMode, isDefault: m == config.defaultModeName)
+                        Text(L("Share with %@", name)).tag(String?.some(m))
+                    }
+                }
+                Text(addTargetMode == nil
+                     ? L("Edits apply only to this app. New profiles inherit Global shortcuts.")
+                     : L("Edits apply to every app using this profile."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
                 Button(L("Cancel")) { showAdd = false }
-                Button(L("Create")) { createAdd() }
+                    .keyboardShortcut(.cancelAction)
+                Button(addButtonTitle) { createAdd() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canCreateAdd)
             }
         }
-        .padding(16).frame(width: 300)
+        .padding(20).frame(width: 420)
     }
 
-    /// Open an app-picker (scoped to /Applications) and fill the bundle-id field from the chosen app.
+    private var appEdit: (config: Config, mode: String)? {
+        config.addingAppProfile(bundleID: addBundleID, sharing: addTargetMode)
+    }
+
+    private var addButtonTitle: String {
+        if addIsLayer { return L("Create") }
+        if appEdit?.config == config { return L("Open profile") }
+        return addTargetMode == nil ? L("Create") : L("Share profile")
+    }
+
+    /// Keep the sheet alive while the system picker has focus.
     private func chooseApp() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.application]
@@ -287,37 +316,45 @@ struct LayoutView: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.prompt = L("Choose")
-        if panel.runModal() == .OK, let url = panel.url, let id = Bundle(url: url)?.bundleIdentifier {
-            addName = id
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let id = Bundle(url: url)?.bundleIdentifier, !id.isEmpty else {
+            addBundleID = ""
+            appPickerError = true
+            return
         }
+        addBundleID = id
+        appPickerError = false
     }
 
     private func createAdd() {
-        let name = addName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, let onSave = onSave else { showAdd = false; return }
+        guard canCreateAdd, let onSave = onSave else { return }
         if addIsLayer {
+            let name = addName.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = addLayerTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let color = addLayerColor.trimmingCharacters(in: .whitespacesAndNewlines)
             let icon = addLayerIcon.trimmingCharacters(in: .whitespacesAndNewlines)
-            onSave(config.addLayer(id: name,
-                                   name: title.isEmpty ? nil : title,
-                                   color: color.isEmpty ? nil : color,
-                                   icon: icon.isEmpty ? nil : icon,
-                                   inherits: config.defaultModeName))
+            let next = config.addLayer(id: name,
+                                       name: title.isEmpty ? nil : title,
+                                       color: color.isEmpty ? nil : color,
+                                       icon: icon.isEmpty ? nil : icon,
+                                       inherits: config.defaultModeName)
+            guard onSave(next) else { return }
             selectedMode = config.defaultModeName
             editLayer = name
         } else {
-            onSave(config.setAppProfile(bundleID: name, mode: addTargetMode))
-            selectedMode = addTargetMode
+            guard let edit = appEdit, edit.config == config || onSave(edit.config) else { return }
+            selectedMode = edit.mode
+            editLayer = nil
         }
+        selectedKey = nil
         showAdd = false
     }
 
     private var canCreateAdd: Bool {
+        if !addIsLayer { return appEdit != nil }
         let name = addName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return false }
-        if !addIsLayer { return true }
-        guard name != "BASE", config.settings.layers.count < 10 else { return false }
+        guard !name.isEmpty, name != "BASE", config.settings.layers.count < 10,
+              name != config.settings.defaultMode, !config.appProfiles.values.contains(name) else { return false }
         return !config.settings.layers.contains {
             $0.id.caseInsensitiveCompare(name) == .orderedSame
         }
@@ -580,7 +617,9 @@ struct LayoutView: View {
 
     private func chipTitle(_ m: String, apps: [String: [String]], isDefault: Bool) -> String {
         if isDefault { return L("Global") }
-        if let first = apps[m]?.first { return Self.friendlyApp(first) }
+        if let ids = apps[m], let first = ids.first {
+            return Self.friendlyApp(first) + (ids.count > 1 ? " +\(ids.count - 1)" : "")
+        }
         return m.prefix(1).uppercased() + m.dropFirst()
     }
 
@@ -658,7 +697,7 @@ struct LayoutView: View {
     }
 
     private func saveSlot(_ slotKey: String, _ action: Action?) {
-        onSave?(config.setBinding(keyFor(slotKey), to: action, inMode: mode))
+        _ = onSave?(config.setBinding(keyFor(slotKey), to: action, inMode: mode))
     }
 
     static func inputName(_ key: String) -> String {
@@ -681,7 +720,7 @@ struct LayoutView: View {
                     Text(L("· layer %@", layer)).font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
                 }
-                Text(L("in %@", mode == config.defaultModeName ? L("Global") : mode))
+                Text(L("in %@", modeTitle))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer()
                 Button { selectedKey = nil } label: {

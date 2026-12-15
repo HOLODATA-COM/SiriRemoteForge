@@ -23,6 +23,31 @@ final class ControllerTests: XCTestCase {
         let engine = MappingEngine(config: try ConfigLoader.load(json))
         return Controller(engine: engine, executor: spy)
     }
+    func testAppProfileAfterReloadIsolatesBaseAndLayerShortcutsAndFollowsGlobalChanges() throws {
+        let original = try ConfigLoader.load("""
+        { "settings": { "defaultMode": "global" },
+          "appProfiles": { "default": "global", "com.apple.Notes": "global" },
+          "modes": { "global": {}, "L1": { "inherits": "global" } } }
+        """)
+        let controller = Controller(engine: MappingEngine(config: original), executor: SpyExecutor())
+        let edit = try XCTUnwrap(original.addingAppProfile(bundleID: "com.apple.Notes"))
+        let edited = edit.config
+            .setBinding("ring.up", to: .keystroke(keys: "cmd+n"), inMode: edit.mode)
+            .setBinding("L1.ring.up", to: .keystroke(keys: "cmd+f"), inMode: edit.mode)
+            .setBinding("ring.down", to: .keystroke(keys: "down"), inMode: "global")
+        controller.reload(config: try ConfigLoader.load(ConfigWriter.serialize(edited)))
+        controller.frontmostAppChanged(bundleID: "com.apple.Notes")
+        XCTAssertEqual(controller.resolvedAction(for: "ring.up"), .keystroke(keys: "cmd+n"))
+        XCTAssertEqual(controller.resolvedAction(for: "ring.down"), .keystroke(keys: "down"))
+        controller.pushLayer("L1")
+        XCTAssertEqual(controller.resolvedAction(for: "ring.up"), .keystroke(keys: "cmd+f"))
+        controller.frontmostAppChanged(bundleID: "com.apple.Safari")
+        XCTAssertNil(controller.resolvedAction(for: "ring.up"))
+        controller.popLayer()
+        XCTAssertNil(controller.resolvedAction(for: "ring.up"))
+        XCTAssertEqual(controller.resolvedAction(for: "ring.down"), .keystroke(keys: "down"))
+    }
+
     private let cfg = """
     { "settings": { "defaultMode": "global" },
       "appProfiles": { "com.apple.Safari": "web", "default": "global" },

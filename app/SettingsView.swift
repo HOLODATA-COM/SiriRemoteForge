@@ -73,9 +73,11 @@ struct SettingsView: View {
                             // this Layout edit and cannot accidentally restore the previous layout.
                             model.config = newConfig
                             model.noteConfigSaveSucceeded(from: .layout)
+                            return true
                         } catch {
                             model.noteConfigSaveFailed(error, from: .layout)
                             NSLog("[siriRemote] config save failed: \(error)")
+                            return false
                         }
                     })
                     // LayoutView is a separate view struct with unchanged inputs, so re-running this
